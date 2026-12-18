@@ -1,0 +1,415 @@
+# RiftDesk
+
+**Remote play for your PC.** RiftDesk turns a Windows gaming PC into a private, browser-controlled remote desktop with a customizable touch + keyboard overlay built for games.
+
+Your PC runs a small Windows host. Your phone, tablet, or another PC opens the web client in a browser (or the Capacitor native shell) on the same network, pairs with the 6-digit PIN shown on the host screen, and gets the live screen plus a glassy on-screen keypad. Every overlay button injects **ordinary PC keyboard scan codes and mouse events** through Win32 `SendInput` - no virtual Xbox controller, no ViGEm, no driver install. Games see a real keyboard and mouse, including FPS mouse-look from the Look pad or pointer-lock mode.
+
+> **Status: 0.1.0.** LAN-first and local-only. No cloud relay, no accounts, no telemetry.
+
+---
+
+## Contents
+
+- [Feature checklist](#feature-checklist)
+- [How it works](#how-it-works)
+- [Quick start](#quick-start)
+- [Using RiftDesk](#using-riftdesk)
+- [Pairing & security](#pairing--security)
+- [Repository layout](#repository-layout)
+- [Development setup](#development-setup)
+- [Tests](#tests)
+- [Release build](#release-build)
+- [GitHub Actions builds](#github-actions-builds)
+- [Mobile native build](#mobile-native-build)
+- [Deployment & networking](#deployment--networking)
+- [Limitations & known issues](#limitations--known-issues)
+- [Documentation index](#documentation-index)
+
+---
+
+## Feature checklist
+
+Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest gaps.
+
+| Area | Feature | Status |
+| --- | --- | --- |
+| Host | WinForms host UI: PIN with countdown, New PIN, LAN URLs, QR code, connected clients, input toggle, disconnect all, open web client | [x] |
+| Host | Headless mode for QA/automation (`--headless`, `--ready-file`, fixed `--pin`) | [x] |
+| Host | Live screen streaming: GDI capture -> JPEG frames over WebSocket, flow-controlled with acks (12 fps / quality 60 defaults) | [x] |
+| Host | Real keyboard input: W3C key codes -> scan codes via `SendInput`, multi-source refcount, combos, multi-touch holds | [x] |
+| Host | Real mouse input: absolute pointer, relative mouse-look (`moveRel`), left/right/middle buttons, wheel | [x] |
+| Host | Hard auto-release: socket close, abort, timeout, pause, disconnect-all, shutdown all release every held key/button | [x] |
+| Host | Pairing: 6-digit PIN (5 min, rotates), 10-token cap, SHA-256-hashed tokens persisted, per-IP brute-force lockout | [x] |
+| Host | TLS via PFX (`--tls-cert` / `--tls-password`) -> HTTPS + WSS | [x] |
+| Web client | Boot/connect screen: same-origin auto-detect, remote host form, recent hosts, friendly errors | [x] |
+| Web client | Session stage: live canvas, latency (ping RTT), connection-lost overlay with Reconnect | [x] |
+| Web client | Keyboard capture (physical `KeyboardEvent.code`, held-key tracking, release on blur/hidden/disconnect) | [x] |
+| Web client | Touch/keyboard overlay: key buttons, multi-key combo buttons, mouse buttons, Look pad - multi-touch, percentage-positioned | [x] |
+| Web client | Absolute pointer on the remote canvas (mouse hover + touch = move/left click) | [x] |
+| Web client | Mouse look via pointer lock (desktop browsers); Look pad fallback on iOS where pointer lock is unavailable | [x] |
+| Web client | Layout editor: drag/resize, add/delete/duplicate layouts and items, record key combos, opacity, export/import JSON | [x] |
+| Web client | Settings: sensitivity (0.2-5.0), overlay opacity, tap-canvas behaviour, **Release all keys** panic button | [x] |
+| Web client | PWA: manifest, icons, offline app-shell service worker (never caches `/api` or `/ws`), standalone, safe areas, fullscreen | [x] |
+| Web client | Capacitor-aware: absolute host URLs, token per host origin, works from the native bundle origin | [x] |
+| Mobile shells | Capacitor 7 Android + iOS projects (`com.riftdesk.app`, webDir `../client/dist`), cleartext/ATS for LAN HTTP, dark background, both orientations | [x] generated projects; native APK/IPA builds need Android SDK / Xcode |
+| Tooling | `scripts/build.ps1` one-command release build (client + tests + self-contained single-file host + zip) | [x] |
+| Tooling | `scripts/run-host.ps1`, `scripts/dev.ps1` | [x] |
+| Not in 0.1.0 | Audio streaming, clipboard sync, file transfer, gamepad emulation, cloud relay, view-only role, per-device revoke UI, auto-update | [ ] |
+
+---
+
+## How it works
+
+```
++---------------------------- Windows PC ----------------------------+
+|  RiftDesk.Host.exe (WinForms UI or --headless)                    |
+|   +- Kestrel: serves the web client + /api/* + /ws on port 47800  |
+|   +- PairingService: PIN -> bearer token (hashed at rest)         |
+|   +- InputArbiter -> WindowsInputSink: SendInput scan codes / mouse |
+|   +- GdiScreenSource: GDI capture -> JPEG frames (9-byte header) over WebSocket |
++-------------------------------^-----------------------------------+
+                                |  LAN HTTP / WebSocket (or HTTPS/WSS with --tls-cert)
+              +-----------------+------------------+
+   Phone / tablet / PC browser            Capacitor shell (Android / iOS)
+   (PWA served by the host,               (bundles the same web client from
+    or installed to home screen)           ../client/dist, connects to a host URL)
+```
+
+- **One WebSocket** carries screen frames (binary JPEG) and control messages (text JSON). The protocol is frozen in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+- **The web client is local-first**: layouts, sensitivity, overlay preferences, and pairing tokens live in the browser's `localStorage`; nothing is uploaded anywhere except to the host you pair with.
+- **The host is the safety authority**: it releases held keys/buttons on disconnect, abort, heartbeat timeout, input pause, disconnect-all, and shutdown, independently of the client.
+
+---
+
+## Quick start
+
+### Requirements
+
+- **To run the release build:** Windows 10/11 x64. Nothing else - the host is a self-contained single-file exe.
+- **To build from source:** Node.js 20+ (npm), .NET 8 SDK, PowerShell (Windows PowerShell 5.1+ or PowerShell 7). Optional: Android Studio for Android, macOS + Xcode for iOS.
+- **To connect:** a phone/tablet/second PC on the **same network** with a current browser (Chrome, Edge, Safari 16+, Firefox).
+
+### 1. Start the host on your gaming PC
+
+**Option A - release zip (recommended for players):**
+
+1. Download / build `dist/RiftDesk-Host-win-x64.zip` and extract it somewhere permanent.
+2. Run `RiftDesk.Host.exe`. Windows Defender Firewall will ask for network access - allow it on **Private networks** (see [docs/DEPLOY.md](docs/DEPLOY.md#windows-firewall)).
+3. The host window shows the LAN URL(s), a big **6-digit PIN** with a countdown, and a QR code.
+
+**Option B - from source (developers):**
+
+```powershell
+# one-time: build client + tests + host (see "Release build")
+.\scripts\build.ps1
+
+# UI mode, running from source
+.\scripts\run-host.ps1
+
+# headless QA mode (fixed dev PIN 246810, ready file in .riftdesk-data\ready.json)
+.\scripts\run-host.ps1 -Headless
+
+# run the published exe instead
+.\scripts\run-host.ps1 -UsePublished
+```
+
+### 2. Connect from your phone or another PC
+
+**Easiest:** scan the QR code in the host window, or open `http://<your-pc-ip>:47800` in the browser. Find your PC's IP with `ipconfig` (IPv4 address, e.g. `192.168.1.20`).
+
+1. The client detects the RiftDesk host (same-origin mode) and asks for the PIN shown on the PC.
+2. Type the 6-digit PIN -> **Connect**. The PIN is valid for 5 minutes and rotates after every successful pairing.
+3. The remote screen appears. Use the overlay keypad, the Look pad, or turn on **Keyboard capture** / **Mouse look**.
+4. The device remembers its pairing token; next time it connects without a PIN until you use **Forget this device** or the token is evicted.
+
+**On the same PC:** open `http://localhost:47800` in a browser - handy for testing the overlay with a mouse.
+
+**With the native app:** build and install the Android/iOS shell (see [Mobile native build](#mobile-native-build)), then enter `http://<your-pc-ip>:47800` and the PIN on the connect screen.
+
+> **Firewall:** if the phone cannot reach the host, the most common cause is Windows Defender Firewall. Allow TCP port 47800 on private networks - exact steps in [docs/DEPLOY.md](docs/DEPLOY.md#windows-firewall).
+
+---
+
+## Using RiftDesk
+
+### Connect screen
+
+- **Same-origin mode** (web client served by the host): shows "Connect to this PC", the host name, the PIN field, and auto-connects when a stored token is still valid.
+- **Remote-host mode** (Capacitor app, or a web client hosted elsewhere): enter the host address, e.g. `192.168.1.20` (normalized to `http://192.168.1.20:47800`) or the full `http://host:47800` / `https://host:port`; then the PIN and an optional client name. Recent hosts are remembered.
+- Errors are shown inline: wrong/expired PIN, rate-limited (with countdown), host unreachable, invalid address. The PIN is never logged or stored.
+
+### Session toolbar
+
+From left to right: brand + connection dot, host name, latency (ping RTT, updated every 4 s) and frame rate, then the controls:
+
+| Control | What it does |
+| --- | --- |
+| **Keyboard capture** | Forwards your physical keyboard (`e.code`) to the PC while on. Keys are released on toggle-off, window blur, tab hidden, page hide, disconnect, or when the host pauses input. Ignored while typing in input fields. |
+| **Mouse look** | Desktop browsers: click the remote screen to lock the pointer; mouse movement becomes relative mouse motion (`moveRel`) - real FPS mouse-look. **Esc** or toggling off exits pointer lock. Hidden/disabled on iOS, where pointer lock is unavailable - use the **Look pad** instead. |
+| **Overlay** | Shows/hides the touch overlay (on by default, persisted). |
+| **Edit layout** | Opens the layout editor. While editing, overlay buttons do not send input and keyboard capture is paused. |
+| **Fullscreen** | Requests browser fullscreen where supported (hidden when unsupported). |
+| **Settings** | Sensitivity slider (0.2-5.0, default 1.0), overlay opacity, "tap canvas = left click" toggle, and the **Release all keys** panic button. |
+| **Disconnect** | Closes the session deliberately. |
+
+On narrow screens the toolbar collapses to icon buttons with tooltips/aria-labels.
+
+### Overlay
+
+The overlay is a transparent, percentage-positioned layer above the remote screen. It is **not a gamepad** - every button is a key or mouse button on your PC.
+
+- **Key buttons** send key down/up for every key in their combo (e.g. `Shift`+`W` holds both) with a shared source per finger. Multi-touch works: one thumb on `W`, one on `Space`, one on `Shift` are three independent holds that stay down together.
+- **Mouse buttons** send left/right/middle button down/up with the same press/release semantics.
+- **Look pad** is a trackpad for the camera: drag to send relative mouse motion, with sensitivity and a fractional accumulator so slow drags are not lost. One finger can drive the Look pad while others hold keys.
+- Buttons are glassy keycaps with a bright lime pressed state, sized for thumbs (>=44 px).
+- Built-in layouts: **FPS Twin-Thumb** (default) and **WASD Essentials**, plus your own.
+
+**Absolute pointer:** with Mouse look off, interacting with the remote screen itself (not the overlay) moves the PC cursor: mouse hover = absolute move, click = left button; touch = move + left down/up. A reticle dot marks the last touch position.
+
+**Mouse look (pointer lock):** toggle on, click the screen, and the pointer locks; movement becomes relative mouse motion, mouse buttons and wheel are forwarded. Overlay buttons are not clickable while locked. The host applies the raw deltas; sensitivity is applied on the client.
+
+**Portrait hint:** in portrait the client shows a hint to rotate for the full overlay - it never blocks use.
+
+### Layout editor
+
+Open from the toolbar.
+
+- Tap an item to select it; drag to move; drag the bottom-right handle (>=28 px) to resize. Positions and sizes are stored as percentages of the viewport and clamped to 0-100 %.
+- Side panel: layout selector, **New**, **Duplicate**, **Rename**, **Delete** (the last layout cannot be deleted), **Add key button**, **Add mouse button**, **Add look pad**, overlay opacity, **Reset built-ins**, **Export JSON**, **Import JSON**.
+- Inspector: label, color (lime / cyan / pink / amber / violet), font size, **Record keys** (hold modifiers, press the main key - e.g. hold Shift and press W -> `["ShiftLeft","KeyW"]`; 1-5 keys), a quick key picker, mouse button choice, delete.
+- Every change auto-saves to `localStorage` (`riftdesk.layouts.v1`). Export downloads the layout JSON; import validates the file and rejects malformed data without touching your current layouts.
+
+### PWA & mobile browser tips
+
+- Install the web client to your home screen from the browser menu ("Add to Home Screen" / "Install app") for a standalone, dark, full-screen experience.
+- The service worker caches only the app shell for offline launch; `/api` and `/ws` are never cached.
+- In the session, pull-to-refresh and zoom are suppressed; use the **Fullscreen** button for the most screen space. On Android Chrome, fullscreen can lock landscape.
+
+---
+
+## Pairing & security
+
+- **PIN:** 6 random digits shown only on the host screen, valid for **5 minutes**, rotated on expiry, on every successful pairing, and by **New PIN**. A fixed PIN (`--pin`) exists only for dev/QA.
+- **Token:** 32 random bytes (base64url, 43 chars), returned once to the client and stored there. The host stores only its SHA-256 hash in `%LOCALAPPDATA%\RiftDesk\state.json`. At most **10** tokens; pairing an 11th evicts the oldest.
+- **Brute-force guard:** 5 failed PIN attempts from one IP within 60 s locks that IP out for 60 s.
+- **What a token grants:** screen view and full keyboard/mouse control, unless the host operator has turned remote input off. Treat tokens like passwords.
+- **Host operator controls:** pause remote input (releases every held key/button and tells clients), New PIN, Disconnect all, Quit. Closing the host releases all input.
+- **LAN HTTP by default:** traffic is **not encrypted** on your local network. For untrusted networks use host TLS (`--tls-cert`), a trusted TLS reverse proxy, or Tailscale - see [docs/DEPLOY.md](docs/DEPLOY.md) and [docs/SECURITY.md](docs/SECURITY.md).
+- **Never expose port 47800 directly to the internet.** Tailscale Funnel or router port-forwarding without TLS + an auth layer is not supported.
+- **To revoke all devices:** Disconnect all in the host UI, close the host, delete `%LOCALAPPDATA%\RiftDesk\state.json` (or the `--data-dir` `state.json`), restart. Client-side, use **Forget this device**.
+
+The full threat model and operator guidance live in [docs/SECURITY.md](docs/SECURITY.md).
+
+---
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `host/RiftDesk.Core` | Server, pairing, input arbiter, Win32 input injection, GDI screen capture (net8.0-windows) |
+| `host/RiftDesk.Host` | WinForms host app + headless CLI -> `RiftDesk.Host.exe` |
+| `host/RiftDesk.Tests` | xUnit tests for Core (fake input sink + fake screen, ephemeral ports) |
+| `host/RiftDesk.InputProbe` | QA console tool that watches real key state and self-tests the real injection path |
+| `client/` | React + TypeScript + Vite PWA (overlay, layout editor, service worker, icons) |
+| `mobile/` | Capacitor 7 Android/iOS shells + sync/build scripts |
+| `scripts/` | `build.ps1`, `run-host.ps1`, `dev.ps1` |
+| `docs/` | `PROTOCOL.md`, `ARCHITECTURE.md`, `SECURITY.md`, `MOBILE.md`, `DEPLOY.md` |
+| `qa/` | Independent E2E evidence: screenshots, logs, `REPORT.md` |
+| `dist/` | Build output: `RiftDesk-Host-win-x64/` and `RiftDesk-Host-win-x64.zip` (generated) |
+
+---
+
+## Development setup
+
+Prerequisites: **Node.js 20+**, **.NET 8 SDK**, **PowerShell 5.1+** (the built-in Windows PowerShell is enough; PowerShell 7 works too). Windows 10/11 for the host (it uses Win32 capture/input APIs).
+
+```powershell
+# from the repository root
+
+# 1. client dependencies
+npm --prefix client install
+
+# 2. dev loop: headless host (fixed dev PIN 246810) + Vite dev server with /api + /ws proxy
+.\scripts\dev.ps1
+#    -> opens the Vite URL (usually http://localhost:5173); pair with PIN 246810
+
+# 3. or run the pieces separately
+.\scripts\run-host.ps1 -Headless     # host only
+npm --prefix client run dev          # Vite only (host must be on port 47800)
+```
+
+- The Vite dev server proxies `/api` and `/ws` to `http://127.0.0.1:47800`, so keep the host on the default port when using `npm run dev`.
+- `scripts/dev.ps1 -NoHost` runs only Vite; `scripts/dev.ps1 -UsePublished` runs the published exe as the dev host.
+- If script execution is blocked by your PowerShell execution policy, run `powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1` (or `pwsh -File ...` if you have PowerShell 7).
+- Host CLI (both UI and headless, see `RiftDesk.Host.exe --help`):
+
+| Flag | Meaning |
+| --- | --- |
+| `--headless` | Run without the WinForms UI (QA/automation). |
+| `--port <int>` | Listen port, default `47800`; `0` = ephemeral (tests). |
+| `--bind <ip>` | Bind address, default `0.0.0.0`. |
+| `--pin <6 digits>` | Fixed dev/QA PIN (never rotates). Omit for a secure rotating PIN. |
+| `--webroot <dir>` | Folder containing the built client (`index.html`). |
+| `--data-dir <dir>` | State/log directory, default `%LOCALAPPDATA%\RiftDesk`. |
+| `--fps <int>` / `--quality <int>` | Stream settings (fps 2-30, JPEG quality 20-95; defaults 12 / 60). |
+| `--display <index>` | Captured display index (default primary). |
+| `--no-input` | Start with remote keyboard & mouse disabled. |
+| `--tls-cert <pfx>` `--tls-password <pw>` | Serve HTTPS + WSS with a PFX certificate. |
+| `--ready-file <path>` | Headless: write `{"url":"...","pin":"..."}` atomically once listening. |
+| `--log-file <path>` | Optional log file. |
+
+> The dev/QA PIN `246810` used by the scripts is a convenience for local testing only. For real use, run the host UI (or headless without `--pin`) so the PIN rotates and expires.
+
+---
+
+## Tests
+
+```powershell
+# client: Vitest (protocol, input state, layout store, ...)
+npm --prefix client test
+
+# host: xUnit (KeyMap, InputArbiter, pairing, HTTP/WS integration with fake sink + fake screen)
+dotnet test host/RiftDesk.sln -c Release
+```
+
+- Host tests never touch the real desktop and do not require admin: they inject a recording `IInputSink` and a fake `IScreenSource` and run Kestrel on ephemeral ports.
+- The live proof of real input injection is `host/RiftDesk.InputProbe`:
+
+```powershell
+# self-test: focused test window, simultaneous W+Shift+Space hold through the real
+# WindowsInputSink/InputArbiter path, plus a relative mouse move
+dotnet run --project host/RiftDesk.InputProbe -c Release -- --selftest
+
+# watch real key state while you use the browser client / overlay
+dotnet run --project host/RiftDesk.InputProbe -c Release -- --watch --seconds 60 --out qa\input-watch.log
+```
+
+`--selftest` prints PASS/FAIL and exits 0/1; on a non-interactive desktop it reports SKIP instead of hanging.
+
+Independent end-to-end evidence (screenshots, logs, pass/fail per requirement) lives in `qa/REPORT.md`.
+
+---
+
+## Release build
+
+```powershell
+.\scripts\build.ps1
+```
+
+One idempotent command, safe to re-run:
+
+1. `npm install` + `npm run build` in `client/` -> `client/dist`
+2. `npm test` in `client/`
+3. `dotnet test host/RiftDesk.sln -c Release`
+4. `dotnet publish host/RiftDesk.Host/RiftDesk.Host.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/RiftDesk-Host-win-x64`
+5. copies `client/dist` into `dist/RiftDesk-Host-win-x64/wwwroot` and `README.md` next to the exe
+6. zips the folder -> `dist/RiftDesk-Host-win-x64.zip`
+
+Artifacts:
+
+| Artifact | What it is |
+| --- | --- |
+| `dist/RiftDesk-Host-win-x64/` | Self-contained host folder: `RiftDesk.Host.exe`, `wwwroot/` (web client), `README.md` |
+| `dist/RiftDesk-Host-win-x64/RiftDesk.Host.exe` | Self-contained single-file win-x64 host (no .NET install needed on the target PC) |
+| `dist/RiftDesk-Host-win-x64/wwwroot/` | Built web client served by the host (also usable as a PWA) |
+| `dist/RiftDesk-Host-win-x64.zip` | Zip of the folder above - copy this to the gaming PC |
+
+Options: `-SkipTests` (fast packaging iteration - never ship that build), `-SkipClientInstall`, `-NoZip`. The script fails loudly with a red `BUILD FAILED` line and non-zero exit code on the first failure.
+
+Run the published host standalone:
+
+```powershell
+cd dist\RiftDesk-Host-win-x64
+.\RiftDesk.Host.exe            # WinForms UI, rotating PIN, serves .\wwwroot
+# or headless:
+.\RiftDesk.Host.exe --headless --port 47800 --pin 246810 --ready-file ready.json
+```
+
+---
+
+## GitHub Actions builds
+
+`.github/workflows/build.yml` builds and tests RiftDesk on GitHub-hosted runners:
+
+- **Windows host + web client** (`windows-latest`): runs `scripts/build.ps1 -SkipClientInstall` (client + host tests, publish, zip) and uploads `RiftDesk-Host-win-x64.zip`.
+- **Android release APK** (`ubuntu-latest`): builds the client, runs `cap sync android`, then `./gradlew assembleRelease` signed with the repository's keystore secrets, and verifies the APK with `apksigner`.
+- **Tag releases** (`v*`): attaches both files to a GitHub Release.
+
+The workflow runs on pushes to `main`, pull requests, `v*` tags and manual `workflow_dispatch`. Download the latest artifacts from **Actions -> Build RiftDesk -> latest run -> Artifacts** (30-day retention). The Android job is skipped for pull requests from forks because secrets are not available there.
+
+Required repository secrets for signed Android builds (Settings -> Secrets and variables -> Actions):
+
+| Secret | Contents |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | Base64 of the `.keystore` / `.jks` file |
+| `ANDROID_KEYSTORE_PASSWORD` | Keystore (store) password |
+| `ANDROID_KEY_ALIAS` | Key alias inside the keystore |
+| `ANDROID_KEY_PASSWORD` | Key password |
+
+For a local signed release, set the same values as environment variables (except `ANDROID_KEYSTORE_PATH` is the path to the keystore file) and run `.\gradlew.bat assembleRelease` in `mobile\android`: see [docs/MOBILE.md](docs/MOBILE.md#release-apk--aab-signed). Keystores and passwords are git-ignored and never written into the repository.
+
+---
+
+## Mobile native build
+
+The `mobile/` folder is a **Capacitor 7** project (`appId com.riftdesk.app`, `appName RiftDesk`, `webDir ../client/dist`) with checked-in `android/` and `ios/` native projects. It bundles the same web client; it never embeds the host.
+
+```powershell
+cd mobile
+npm install
+npm run sync            # build client/dist, copy it into both native projects, cap sync
+npm run android:open    # Android Studio (needs Android SDK)
+npm run ios:open        # Xcode (macOS only)
+```
+
+Native builds require the Android SDK (Android Studio) or macOS + Xcode. **No APK or IPA is produced by this repository's build scripts on a machine without those toolchains**, and none is claimed to have been built here. Exact commands, native prerequisites, LAN HTTP / ATS configuration, signing, and troubleshooting are in **[docs/MOBILE.md](docs/MOBILE.md)**.
+
+There is no separate Windows client app: on the PC, the client is the same PWA/web client served by the host (open its LAN URL or `http://127.0.0.1:47800`, or click **Open web client** in the host window).
+
+- **Optional native spike:** an experimental NSH + GPUI TSX shell lives in `native/`; see [docs/NATIVE.md](docs/NATIVE.md). It is not part of the 0.1.0 deliverable and is not required to build or run RiftDesk.
+
+---
+
+## Deployment & networking
+
+- **Same LAN (default):** run `RiftDesk.Host.exe` on the PC, open `http://<pc-ip>:47800` on the phone. Plain HTTP/WS, zero configuration, trusted networks only.
+- **Windows firewall:** allow inbound TCP **47800** on Private networks. Exact PowerShell / UI steps: [docs/DEPLOY.md](docs/DEPLOY.md#windows-firewall).
+- **HTTPS/WSS on the host:** `RiftDesk.Host.exe --tls-cert C:\certs\riftdesk.pfx --tls-password <pw>` -> clients use `https://<pc>:47800`.
+- **Tailscale / reverse proxy:** put the host behind `tailscale serve` or a TLS reverse proxy (Caddy/nginx) so you never expose port 47800. Walkthroughs: [docs/DEPLOY.md](docs/DEPLOY.md#option-c---tailscale-recommended-for-remote-play).
+- **Never port-forward 47800 on your router.** See [docs/SECURITY.md](docs/SECURITY.md) and [docs/DEPLOY.md](docs/DEPLOY.md).
+
+---
+
+## Limitations & known issues
+
+Honest list for 0.1.0:
+
+- **No audio, file transfer, or clipboard sync.** Video frames + input only.
+- **Anti-cheat / raw-input games may ignore or block synthetic input.** RiftDesk injects ordinary `SendInput` scan-code key and mouse events - no driver, no gamepad emulation, no anti-cheat bypass. Games that use exclusive raw input or kernel-level anti-cheat may not respond, and some may consider remote input a violation of their terms. Use it where remote play is permitted.
+- **No virtual gamepad.** Games that only support controllers are not supported; keyboard+mouse games only.
+- **Native shells need Android SDK / Xcode to build.** The Android and iOS projects are generated and synced here, but no APK/IPA was compiled on the build machine (no SDK/Xcode available). iOS builds require macOS.
+- **iOS has no pointer lock.** Use the Look pad for camera control; the Mouse look toggle is hidden/disabled there.
+- **LAN HTTP is unencrypted by default.** Use `--tls-cert`, a TLS reverse proxy, or Tailscale on untrusted networks. Self-signed certificates trigger browser warnings and can prevent PWA installation / service-worker registration.
+- **Browser security context:** the PWA / service worker / fullscreen / pointer lock need a secure context. `http://localhost` is a secure context, but `http://<lan-ip>:47800` is not - on phones, install the PWA from HTTPS (Tailscale Serve / reverse proxy / host TLS with a trusted cert) if you need those features. The core session (screen + overlay + touch input) works over plain LAN HTTP in any modern browser.
+- **iOS local network permission:** the first connection to a LAN host triggers the iOS "Local Network" prompt; denying it makes the host unreachable.
+- **Tokens are bearer credentials.** Anyone with a device that holds a token has full control while remote input is enabled. There is no view-only role and no per-device revoke UI yet - Disconnect all + deleting `state.json` revokes everything.
+- **PIN guessing is only slowed, not prevented** (per-IP rate limit + 5-minute rotation).
+- **One display at a time** (default primary; `--display` selects another).
+- **Performance depends on the LAN** (JPEG frames over WebSocket; defaults 12 fps / quality 60; adjust `--fps`/`--quality`). No hardware encoding.
+- **No auto-update, installer, tray icon, or Windows service.** The release is a portable folder/zip.
+- **Host requires Windows** (Win32 `SendInput` + GDI capture). The client is cross-platform.
+- **Screen capture needs an active, unlocked desktop session.** Capture uses GDI `BitBlt` in the logged-in user's session; when the Windows session is locked, signed out, or disconnected (for example an RDP session in `Disc` state), frames stop and the client shows "Waiting for the host's screen..." while input/pairing still work. Keep the host PC's console session active and unlocked.
+
+---
+
+## Documentation index
+
+| Document | Contents |
+| --- | --- |
+| [docs/PROTOCOL.md](docs/PROTOCOL.md) | Frozen wire protocol: HTTP API, WebSocket messages, frame format, key codes, storage contract |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Build contract: components, behavior, repository ownership |
+| [docs/SECURITY.md](docs/SECURITY.md) | Threat model, token/PIN handling, operator controls, synthetic-input caveats |
+| [docs/MOBILE.md](docs/MOBILE.md) | Android Studio / Xcode builds, Capacitor sync, LAN cleartext/ATS, signing, troubleshooting |
+| [docs/DEPLOY.md](docs/DEPLOY.md) | LAN deployment, Windows firewall, host TLS (`--tls-cert`), reverse proxy, Tailscale, internet warnings |
+| [docs/NATIVE.md](docs/NATIVE.md) | Optional NSH + GPUI native TSX spike (experimental, not part of the 0.1.0 deliverable) |
+| `qa/REPORT.md` (plus `qa/screenshots/`, `qa/logs/`) | Independent verification report with screenshots and logs (when present) |

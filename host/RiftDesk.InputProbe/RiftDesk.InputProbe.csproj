@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>RiftDesk.InputProbe</RootNamespace>
+    <AssemblyName>RiftDesk.InputProbe</AssemblyName>
+    <UseWindowsForms>true</UseWindowsForms>
+    <StartupObject>RiftDesk.InputProbe.Program</StartupObject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RiftDesk.Core\RiftDesk.Core.csproj" />
+  </ItemGroup>
+
+</Project>

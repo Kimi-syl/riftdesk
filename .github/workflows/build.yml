@@ -1,0 +1,170 @@
+name: Build RiftDesk
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: riftdesk-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-host:
+    name: Windows host + web client
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - name: Install client dependencies
+        working-directory: client
+        run: npm ci --no-audit --no-fund
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Test, build and package Windows host
+        shell: pwsh
+        run: ./scripts/build.ps1 -SkipClientInstall
+      - name: Write build summary
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash dist/RiftDesk-Host-win-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "Host zip SHA-256: $hash" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - name: Upload host zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: RiftDesk-Host-win-x64
+          path: dist/RiftDesk-Host-win-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  android-apk:
+    name: Android signed release APK
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Android signing secrets
+        id: check-secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD}" ] && [ -n "${ANDROID_KEY_ALIAS}" ] && [ -n "${ANDROID_KEY_PASSWORD}" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping Android signed release APK build because signing secrets are not configured."
+          fi
+      - uses: actions/checkout@v4
+        if: steps.check-secrets.outputs.configured == 'true'
+      - name: Set up Node.js
+        if: steps.check-secrets.outputs.configured == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            client/package-lock.json
+            mobile/package-lock.json
+      - name: Set up JDK 21
+        if: steps.check-secrets.outputs.configured == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Set up Android SDK
+        if: steps.check-secrets.outputs.configured == 'true'
+        uses: android-actions/setup-android@v3
+      - name: Install Android platform and build tools
+        if: steps.check-secrets.outputs.configured == 'true'
+        run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0" > /dev/null
+      - name: Install client dependencies
+        if: steps.check-secrets.outputs.configured == 'true'
+        working-directory: client
+        run: npm ci --no-audit --no-fund
+      - name: Install mobile dependencies
+        if: steps.check-secrets.outputs.configured == 'true'
+        working-directory: mobile
+        run: npm ci --no-audit --no-fund
+      - name: Build client and sync Capacitor Android project
+        if: steps.check-secrets.outputs.configured == 'true'
+        working-directory: mobile
+        run: npm run sync:android
+      - name: Write release keystore from repository secret
+        if: steps.check-secrets.outputs.configured == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "$RUNNER_TEMP/riftdesk-release.keystore"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/riftdesk-release.keystore" >> "$GITHUB_ENV"
+      - name: Build signed release APK
+        if: steps.check-secrets.outputs.configured == 'true'
+        working-directory: mobile/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+      - name: Verify APK signature and stage artifact
+        if: steps.check-secrets.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          APK="mobile/android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$(find "$SDK/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+          mkdir -p artifacts
+          cp "$APK" artifacts/RiftDesk-Android-release.apk
+          sha256sum artifacts/RiftDesk-Android-release.apk | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload Android APK
+        if: steps.check-secrets.outputs.configured == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: RiftDesk-Android-release-apk
+          path: artifacts/RiftDesk-Android-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows-host, android-apk]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Create release with APK and host zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -lh release-assets
+          gh release create "${GITHUB_REF_NAME}" release-assets/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "RiftDesk ${GITHUB_REF_NAME}" \
+            --generate-notes

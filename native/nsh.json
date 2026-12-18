@@ -1,0 +1,17 @@
+﻿{
+    "name":  "RiftDesk Native",
+    "id":  "com.example.riftdesknative",
+    "version":  "1.0.0",
+    "build":  1,
+    "window":  {
+                   "title":  "RiftDesk Native Shell",
+                   "defaultSize":  {
+                                       "width":  1100,
+                                       "height":  760
+                                   },
+                   "minSize":  {
+                                   "width":  720,
+                                   "height":  520
+                               }
+               }
+}

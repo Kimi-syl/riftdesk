@@ -1,0 +1,271 @@
+# RiftDesk Wire Protocol v1
+
+Status: **frozen for 0.1.0**. The Windows host (`host/RiftDesk.Core`) and every client must follow this document. Any change requires updating this file first.
+
+RiftDesk is LAN-first. The host serves the web client itself, so the same origin is used for HTTP, WebSocket, and static assets. Native Capacitor builds talk to the same HTTP/WebSocket API from `http://localhost` / `capacitor://localhost`, so all `/api/*` responses include permissive CORS headers.
+
+## 1. Discovery and pairing (HTTP)
+
+Default host port: **47800**. Base URL: `http://<host>:47800` (or `https://` when TLS is configured).
+
+### `GET /api/hello`
+
+Public, unauthenticated, safe to call cross-origin.
+
+```json
+{
+  "service": "riftdesk",
+  "version": "0.1.0",
+  "hostName": "DESKTOP-ABC",
+  "pairing": true,
+  "pinLength": 6
+}
+```
+
+`Content-Type: application/json`. A client uses this to detect "I was served by a RiftDesk host" (same-origin mode).
+
+### `POST /api/pair`
+
+Request:
+
+```json
+{ "pin": "042817", "clientName": "Chrome on Windows" }
+```
+
+`pin` is a 6-digit string. `clientName` is trimmed, 1-64 printable characters (the host falls back to `"Remote client"` if empty).
+
+Success `200`:
+
+```json
+{ "token": "<43-char base64url>", "hostName": "DESKTOP-ABC", "version": "0.1.0" }
+```
+
+The token is shown to the client exactly once. The host stores only `SHA-256(token)`.
+
+Errors:
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| 400 | `{ "error": "invalid_request", "message": "..." }` | Malformed JSON or bad field types / lengths. |
+| 401 | `{ "error": "invalid_pin", "message": "..." }` | Wrong or expired PIN. Counts as a failed attempt. |
+| 429 | `{ "error": "rate_limited", "message": "...", "retryAfterSeconds": 60 }` | Too many failed PIN attempts from this IP. |
+| 503 | `{ "error": "pairing_disabled", "message": "..." }` | Pairing temporarily disabled by the host. |
+
+Pairing rules:
+
+- PIN: 6 random decimal digits, lifetime **300 seconds**, rotated automatically on expiry, on every successful pairing, and when the host operator clicks "New PIN".
+- Brute-force guard: after **5 failed attempts from one IP within 60 seconds**, reject that IP for **60 seconds** (`429`). A successful pairing clears the failure counter for that IP.
+- Tokens: 32 random bytes, base64url without padding (43 chars). At most **10** active tokens; adding an 11th evicts the oldest token. Tokens persist across host restarts; PINs never persist.
+- Token comparison uses hashes and a constant-time comparison where practical.
+- PINs and tokens are never written to logs.
+
+### `GET /api/status?token=<token>`
+
+Authenticated preflight, useful for native clients and for validating a stored token before opening a socket.
+
+Success `200`:
+
+```json
+{
+  "hostName": "DESKTOP-ABC",
+  "version": "0.1.0",
+  "display": { "width": 1920, "height": 1080 },
+  "inputEnabled": true
+}
+```
+
+Invalid/revoked token: `401 { "error": "unauthorized" }`.
+
+### CORS
+
+`/api/hello`, `/api/pair`, and `/api/status` support `OPTIONS` preflight and return:
+
+- `Access-Control-Allow-Origin: *`
+- `Access-Control-Allow-Methods: GET, POST, OPTIONS`
+- `Access-Control-Allow-Headers: Content-Type, Authorization`
+
+## 2. Realtime channel (WebSocket)
+
+```
+ws://<host>:47800/ws?token=<urlencoded token>
+```
+
+- The token may also be supplied as `Authorization: Bearer <token>`.
+- Invalid, missing, or revoked token: the upgrade is rejected with HTTP **401** (no WebSocket is established).
+- One WebSocket carries both screen frames (binary) and control messages (text JSON).
+- Text messages are UTF-8 JSON objects with a `type` field. Unknown `type` values are ignored. Unknown fields are ignored.
+- Maximum inbound text message size: **16 KiB**. Oversized or malformed JSON produces an `error` message; it does not close the connection unless abuse persists.
+- Server-side ASP.NET request logging is configured at Warning level so token-bearing URLs are not written to logs.
+
+### 2.1 Server -> client messages
+
+Immediately after the upgrade the host sends `welcome`:
+
+```json
+{
+  "type": "welcome",
+  "hostName": "DESKTOP-ABC",
+  "version": "0.1.0",
+  "display": { "width": 1920, "height": 1080 },
+  "stream": { "fps": 12, "quality": 60 },
+  "inputEnabled": true,
+  "clientId": "c-3"
+}
+```
+
+`display` is the captured display's physical pixel size. All absolute mouse coordinates are relative to this display.
+
+Other server messages:
+
+```json
+{ "type": "pong", "t": 1730000000123 }
+{ "type": "input", "enabled": false }
+{ "type": "error", "code": "bad_message", "message": "..." }
+{ "type": "serverShutdown" }
+```
+
+- `pong` echoes the client's `t` value.
+- `input` is pushed whenever the host operator enables/disables remote input. When `enabled` is `false`, all held remote keys/buttons have already been released and further key/mouse input is ignored. `releaseAll` and `ping` still work.
+- `serverShutdown` is best-effort before the host closes sockets with code `1012`.
+
+### 2.2 Screen frames (server -> client, binary)
+
+Every binary WebSocket message is one JPEG frame with a 9-byte big-endian header:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | Frame kind: `0x01` |
+| 1 | 4 | `seq`: uint32, starts at 1 per connection, wraps after 2^32-1 |
+| 5 | 2 | `width`: uint16, JPEG pixel width |
+| 7 | 2 | `height`: uint16, JPEG pixel height |
+| 9 | n | JPEG bytes (`FF D8 ... FF D9`) |
+
+Frames are JPEG (quality configured on the host, default 60). Sequence numbers are strictly increasing per connection; frames may be skipped.
+
+Flow control: the host sends at most one unacknowledged frame at a time. After the client has decoded and drawn a frame it sends:
+
+```json
+{ "type": "ack", "seq": 17 }
+```
+
+If no `ack` arrives within **1000 ms**, the host may send the next frame anyway (so a client that does not ack still receives ~1 fps). The client should ack every frame it receives, including frames it drops while the page is hidden.
+
+### 2.3 Client -> server messages
+
+All input messages carry a `source` string (1-80 chars) identifying the local input owner. It is required for `key` and mouse `down`/`up`, and ignored for other actions. Examples: `"kbd"`, `"canvas"`, `"lock"`, `"pad:btn-fire:3"` (button id + pointer id). The host namespaces the source per connection; two clients may both use `"kbd"` safely.
+
+#### Key events
+
+```json
+{ "type": "key", "action": "down", "code": "KeyW", "source": "kbd" }
+{ "type": "key", "action": "up", "code": "KeyW", "source": "kbd" }
+```
+
+- `code` is a W3C `KeyboardEvent.code` (physical key), e.g. `KeyW`, `ShiftLeft`, `Space`, `Digit1`, `ArrowUp`, `Numpad0`.
+- The host maps codes to set-1 scan codes and injects **real keyboard scan-code events** via `SendInput` (`KEYEVENTF_SCANCODE`, with `KEYEVENTF_EXTENDEDKEY` where required). No virtual gamepad or Xbox controller is used.
+- A button with modifiers holds every key in its combo (e.g. `ShiftLeft` + `KeyW`) under the same source.
+- **Ownership/refcount semantics:** the host tracks the set of sources currently holding each code.
+  - First `down` for a code sends exactly one physical key-down.
+  - A duplicate `down` for the same `(code, source)` is a no-op (OS auto-repeat is not synthesized).
+  - `up` removes that source. The physical key-up is sent only when the last source for that code is gone.
+  - `up` for a source that does not hold the code is a no-op.
+  - Unknown/unsupported `code` values are ignored (optional `error` with `code: "unsupported_key"`).
+- Key events are dropped while host remote input is disabled.
+
+#### Mouse events
+
+Absolute move (normalized to the captured display, origin top-left, clamped to 0..1):
+
+```json
+{ "type": "mouse", "action": "move", "x": 0.512, "y": 0.334 }
+```
+
+The host maps this onto the captured display's physical bounds and injects an absolute move across the virtual desktop (`MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK`).
+
+Relative move (FPS camera control):
+
+```json
+{ "type": "mouse", "action": "moveRel", "dx": -14, "dy": 3 }
+```
+
+- `dx`/`dy` are integers; values are clamped to **+/-2048** per message.
+- The host injects relative movement (`MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE`). This is ordinary PC mouse motion, so games see mouse-look rather than a right analog stick.
+- Relative moves are not refcounted and do not require a source. They are dropped while remote input is disabled.
+
+Mouse buttons:
+
+```json
+{ "type": "mouse", "action": "down", "button": "left", "source": "pad:fire:2" }
+{ "type": "mouse", "action": "up", "button": "left", "source": "pad:fire:2" }
+```
+
+`button` is `left`, `right`, or `middle`. Buttons use the same ownership/refcount rules as keys, including auto-release.
+
+Wheel:
+
+```json
+{ "type": "mouse", "action": "wheel", "deltaY": -120 }
+```
+
+`deltaY` is in Windows wheel units (120 per notch), clamped to +/-1200.
+
+#### Ack, release-all, ping
+
+```json
+{ "type": "ack", "seq": 17 }
+{ "type": "releaseAll" }
+{ "type": "ping", "t": 1730000000123 }
+```
+
+- `releaseAll` releases every key and mouse button owned by this connection (all sources) immediately. The connection stays open.
+- The client sends `ping` every **4 seconds** and measures RTT from the matching `pong`. The host closes connections that send no message at all for **25 seconds** with close code **4408**.
+
+### 2.4 Automatic release on disconnect
+
+This is a hard safety requirement and is enforced on the **host**, independently of the client:
+
+- When a WebSocket closes, faults, times out, or is aborted, the host releases every key and mouse button owned by that connection, in LIFO order per owner.
+- Keys/buttons still owned by another source (another overlay button, the physical keyboard capture, or another client) stay held.
+- Releasing a key emits exactly one physical key-up if and only if no owner remains.
+- On host shutdown, disable-input toggle, or `Disconnect all`, the same global release runs.
+- Clients must also release their local holds and send `up`/`releaseAll` on pointer cancel, lost pointer capture, window blur, `visibilitychange` to hidden, page hide, keyboard-capture toggle-off, and socket close. This is best-effort; the host rule above is authoritative.
+
+### 2.5 Close codes
+
+| Code | Meaning |
+| --- | --- |
+| 1000 | Normal close (client navigated away / disconnected). |
+| 1012 | Host is restarting or shutting down. |
+| 4408 | Heartbeat timeout (no client message for 25 s). |
+
+Auth failures are rejected at the HTTP upgrade with 401, not with a WebSocket close code.
+
+## 3. Supported key codes
+
+The host maps physical `KeyboardEvent.code` values. The authoritative table lives in `host/RiftDesk.Core/Input/KeyMap.cs`. Required coverage for 0.1.0:
+
+- Letters `KeyA`-`KeyZ`; digits `Digit0`-`Digit9`; `Backquote`, `Minus`, `Equal`, `BracketLeft`, `BracketRight`, `Backslash`, `Semicolon`, `Quote`, `Comma`, `Period`, `Slash`, `IntlBackslash`.
+- `Escape`, `Tab`, `CapsLock`, `Enter`, `Backspace`, `Space`, `Insert`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`.
+- `ShiftLeft`, `ShiftRight`, `ControlLeft`, `ControlRight`, `AltLeft`, `AltRight`, `MetaLeft`, `MetaRight`, `ContextMenu`.
+- `F1`-`F12`, `NumLock`, `ScrollLock`.
+- `Numpad0`-`Numpad9`, `NumpadAdd`, `NumpadSubtract`, `NumpadMultiply`, `NumpadDivide`, `NumpadDecimal`, `NumpadEnter`.
+
+Keys are injected as scan codes so games that read physical keys or DirectInput/Raw Input-style keyboard state see normal PC keys. Keyboard-layout-dependent printable characters (e.g. accented letters) are intentionally not synthesized; bind physical key codes.
+
+## 4. Client storage contract
+
+The web client is local-first. It never sends layout data to the host. Suggested keys (client may add others):
+
+- `riftdesk.token.<normalizedOrigin>` - pairing token.
+- `riftdesk.layouts.v1` - `{ "activeLayoutId": "...", "layouts": [ ... ] }`.
+- `riftdesk.overlay.enabled`, `riftdesk.sensitivity`, `riftdesk.recentHosts`.
+
+Layout JSON is versioned and validated on import. Coordinates are percentages of the overlay viewport (0-100).
+
+## 5. Security model (summary)
+
+- Pairing proves the user can see the host screen (6-digit PIN shown only on the host UI).
+- Possession of a pairing token grants screen view and (unless the host operator has disabled remote input) full keyboard/mouse control. Treat tokens like passwords.
+- LAN HTTP/WS is unencrypted by default for zero-configuration use. For untrusted networks use `--tls-cert` (PFX) on the host, or put the host behind a trusted TLS reverse proxy / Tailscale Serve. See `docs/SECURITY.md`.
+- The host UI shows connected clients, lets the operator pause remote input, regenerate the PIN, and revoke paired devices.
+- The host never creates or uses a virtual Xbox/gamepad device.

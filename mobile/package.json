@@ -1,0 +1,31 @@
+{
+  "name": "riftdesk-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RiftDesk Capacitor native shells (Android + iOS) wrapping the built web client in ../client/dist",
+  "scripts": {
+    "build:client": "npm --prefix ../client run build",
+    "sync": "npm run build:client && cap sync",
+    "sync:android": "npm run build:client && cap sync android",
+    "sync:ios": "npm run build:client && cap sync ios",
+    "sync:only": "cap sync",
+    "android:add": "cap add android",
+    "ios:add": "cap add ios",
+    "android:open": "cap open android",
+    "ios:open": "cap open ios",
+    "android:copy": "cap copy android",
+    "ios:copy": "cap copy ios",
+    "android:build": "cap sync android && cd android && gradlew.bat assembleDebug",
+    "android:build:release": "cap sync android && cd android && gradlew.bat assembleRelease",
+    "ios:build": "cap sync ios && xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -destination 'generic/platform=iOS Simulator' build"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/ios": "^7.6.11"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
+    "typescript": "^5.9.3"
+  }
+}

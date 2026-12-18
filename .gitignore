@@ -1,0 +1,31 @@
+# dependencies / build outputs
+node_modules/
+client/dist/
+host/**/bin/
+host/**/obj/
+**/TestResults/
+*.user
+*.suo
+.vs/
+.riftdesk-data/
+qa/**/tmp/
+qa/logs/
+qa/screenshots/
+*.log
+*.zip
+dist/
+.tools/
+spikes/
+native/target/
+native/.nsh/
+native/.build/
+
+# local scratch and signing material (never commit keystores or passwords)
+.scratch/
+*.jks
+*.keystore
+*.p12
+*.pfx
+keystore.properties
+key.properties
+local.properties

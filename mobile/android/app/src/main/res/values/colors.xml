@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- RiftDesk brand colors (dark "midnight glass" shell, matches client theme #05070d). -->
+    <color name="colorPrimary">#22D3EE</color>
+    <color name="colorPrimaryDark">#05070D</color>
+    <color name="colorAccent">#7DF2A8</color>
+    <color name="riftdeskBackground">#05070D</color>
+</resources>

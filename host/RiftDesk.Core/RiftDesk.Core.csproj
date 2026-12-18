@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <RootNamespace>RiftDesk.Core</RootNamespace>
+    <AssemblyName>RiftDesk.Core</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- ASP.NET Core (Kestrel, minimal hosting, WebSockets) from the shared framework. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <!-- GDI+ JPEG encoding for the GDI screen source. -->
+    <PackageReference Include="System.Drawing.Common" Version="8.0.10" />
+  </ItemGroup>
+
+</Project>

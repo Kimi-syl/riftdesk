@@ -1,0 +1,1346 @@
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using RiftDesk.Core.Capture;
+using RiftDesk.Core.Input;
+using RiftDesk.Core.Pairing;
+using RiftDesk.Core.Protocol;
+
+namespace RiftDesk.Core.Server;
+
+/// <summary>A connected (authenticated) client as shown to the host operator.</summary>
+public sealed record ClientInfo(string Id, string ClientName, string RemoteAddress, DateTimeOffset ConnectedAt);
+
+/// <summary>
+/// The RiftDesk host server: Kestrel (webroot + /api + /ws), pairing, refcounted input, GDI capture and
+/// per-connection WebSocket streaming. Shared by the WinForms control panel and the headless CLI.
+/// </summary>
+public sealed class RiftDeskServer : IAsyncDisposable
+{
+    private const int WsCloseRestarting = 1012;
+    private const int WsCloseHeartbeat = 4408;
+    private const int WsClosePolicy = 1008;
+
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
+    private static readonly Dictionary<string, string> ContentTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".html"] = "text/html; charset=utf-8",
+        [".htm"] = "text/html; charset=utf-8",
+        [".js"] = "text/javascript; charset=utf-8",
+        [".mjs"] = "text/javascript; charset=utf-8",
+        [".css"] = "text/css; charset=utf-8",
+        [".json"] = "application/json; charset=utf-8",
+        [".map"] = "application/json; charset=utf-8",
+        [".webmanifest"] = "application/manifest+json; charset=utf-8",
+        [".svg"] = "image/svg+xml",
+        [".png"] = "image/png",
+        [".jpg"] = "image/jpeg",
+        [".jpeg"] = "image/jpeg",
+        [".gif"] = "image/gif",
+        [".ico"] = "image/x-icon",
+        [".webp"] = "image/webp",
+        [".txt"] = "text/plain; charset=utf-8",
+        [".wasm"] = "application/wasm",
+        [".woff"] = "font/woff",
+        [".woff2"] = "font/woff2",
+        [".ttf"] = "font/ttf",
+        [".mp3"] = "audio/mpeg",
+        [".wav"] = "audio/wav",
+        [".ogg"] = "audio/ogg",
+    };
+
+    private readonly RiftDeskOptions _options;
+    private readonly PairingService _pairing;
+    private readonly InputArbiter _arbiter;
+    private readonly IScreenSource _screen;
+    private readonly bool _ownsScreen;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly object _stopGate = new();
+    private readonly object _clientGate = new();
+    private readonly Dictionary<string, Connection> _clients = new(StringComparer.Ordinal);
+    private readonly string _webRoot;
+    private readonly IPAddress _bindAddress;
+    private WebApplication? _app;
+    private Task? _stopTask;
+    private Task? _pumpTask;
+    private Task? _watchdogTask;
+    private int _nextClientNumber;
+    private int _stopped;
+    private int _stopping;
+    private int _clientCount;
+    private string? _lastCaptureError;
+    private long _captureErrorCount;
+    private long _framesCaptured;
+
+    // Shared latest frame (captured once per tick, fanned out to every connection).
+    private readonly object _frameGate = new();
+    private byte[]? _frameBytes;
+    private long _frameGeneration;
+    private TaskCompletionSource _frameSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly SemaphoreSlim _captureWake = new(0, 1);
+
+    private RiftDeskServer(RiftDeskOptions options, PairingService pairing, InputArbiter arbiter, IScreenSource screen, bool ownsScreen, string webRoot)
+    {
+        _options = options;
+        _pairing = pairing;
+        _arbiter = arbiter;
+        _screen = screen;
+        _ownsScreen = ownsScreen;
+        _webRoot = webRoot;
+        _bindAddress = RiftDeskOptions.ParseBindAddress(options.BindAddress);
+        _pairing.Changed += OnPairingChanged;
+        _arbiter.EnabledChanged += OnInputEnabledChanged;
+    }
+
+    // ------------------------------------------------------------------ public surface
+
+    public RiftDeskOptions Options => _options;
+    public PairingService Pairing => _pairing;
+    public InputArbiter Input => _arbiter;
+    public IScreenSource Screen => _screen;
+    public bool InputEnabled => _arbiter.Enabled;
+    public bool IsStopping => Volatile.Read(ref _stopping) != 0;
+    public string WebRootPath => _webRoot;
+    public bool WebRootAvailable => Directory.Exists(_webRoot) && File.Exists(Path.Combine(_webRoot, "index.html"));
+
+    /// <summary>All client-facing URLs: loopback first, then LAN addresses (when bound to a wildcard/specific non-loopback IP).</summary>
+    public IReadOnlyList<string> Urls { get; private set; } = Array.Empty<string>();
+    public IReadOnlyList<string> LanUrls { get; private set; } = Array.Empty<string>();
+    public string LoopbackUrl { get; private set; } = string.Empty;
+    public int Port { get; private set; }
+    public string Scheme { get; private set; } = "http";
+
+    /// <summary>Raised (any thread) when a client connects or disconnects.</summary>
+    public event Action? ClientsChanged;
+    /// <summary>Raised (any thread) when the PIN, paired devices or pairing-enabled flag changes.</summary>
+    public event Action? PairingChanged;
+    /// <summary>Raised (any thread) when remote input is enabled/disabled.</summary>
+    public event Action<bool>? InputEnabledChanged;
+    /// <summary>Raised (any thread) after a frame is captured; argument is the captured frame count.</summary>
+    public event Action<long>? FrameCaptured;
+
+    public long FramesCaptured => Interlocked.Read(ref _framesCaptured);
+    public long CaptureErrorCount => Interlocked.Read(ref _captureErrorCount);
+    public string? LastCaptureError => Volatile.Read(ref _lastCaptureError);
+
+    public IReadOnlyList<ClientInfo> Clients
+    {
+        get
+        {
+            lock (_clientGate)
+                return _clients.Values.Select(c => new ClientInfo(c.Id, c.ClientName, c.RemoteAddress, c.ConnectedAt)).ToList();
+        }
+    }
+
+    /// <summary>
+    /// Starts the host. Uses <see cref="WindowsInputSink"/> and <see cref="GdiScreenSource"/> unless fakes are injected.
+    /// </summary>
+    public static async Task<RiftDeskServer> StartAsync(
+        RiftDeskOptions options,
+        IInputSink? input = null,
+        IScreenSource? screen = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var normalized = options.Normalize();
+
+        var pairing = new PairingService(normalized.DataDirectory, normalized.FixedPin, pairingEnabled: normalized.PairingEnabled);
+        IScreenSource screenSource;
+        bool ownsScreen;
+        if (screen != null)
+        {
+            screenSource = screen;
+            ownsScreen = false;
+        }
+        else
+        {
+            try
+            {
+                screenSource = new GdiScreenSource(normalized.DisplayIndex);
+                ownsScreen = true;
+            }
+            catch (Exception ex)
+            {
+                pairing.Dispose();
+                throw new InvalidOperationException("Could not open the display for capture: " + ex.Message, ex);
+            }
+        }
+
+        var sink = input ?? new WindowsInputSink(normalized.DisplayIndex);
+        var arbiter = new InputArbiter(sink, normalized.InputEnabled);
+        var webRoot = Path.GetFullPath(normalized.WebRoot ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"));
+
+        var server = new RiftDeskServer(normalized, pairing, arbiter, screenSource, ownsScreen, webRoot);
+        try
+        {
+            await server.StartCoreAsync(ct).ConfigureAwait(false);
+            return server;
+        }
+        catch
+        {
+            await server.DisposeCoreAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>Enables or disables remote input. Disabling releases every hold immediately and notifies clients.</summary>
+    public void SetInputEnabled(bool enabled) => _arbiter.SetEnabled(enabled);
+
+    /// <summary>Releases all held input and disconnects every client (close code 1000).</summary>
+    public async Task DisconnectAllAsync()
+    {
+        _arbiter.ReleaseAll();
+        var clients = SnapshotClients();
+        if (clients.Count == 0) return;
+        try
+        {
+            await Task.WhenAll(clients.Select(c => CloseConnectionAsync(c, WebSocketCloseStatus.NormalClosure, "Disconnected by host")))
+                .WaitAsync(TimeSpan.FromSeconds(_options.CloseGrace.TotalSeconds + 2)).ConfigureAwait(false);
+        }
+        catch { /* best effort */ }
+    }
+
+    /// <summary>Stops the host: notifies and closes clients (1012), releases all input, stops Kestrel, disposes resources.</summary>
+    public Task StopAsync()
+    {
+        lock (_stopGate) return _stopTask ??= StopCoreAsync();
+    }
+
+    public ValueTask DisposeAsync() => new(StopAsync());
+
+    // ------------------------------------------------------------------ startup / shutdown
+
+    private async Task StartCoreAsync(CancellationToken ct)
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            Args = Array.Empty<string>(),
+            ContentRootPath = AppContext.BaseDirectory,
+            EnvironmentName = Environments.Production,
+        });
+        builder.Logging.ClearProviders();
+        builder.Logging.SetMinimumLevel(LogLevel.Warning);
+        builder.WebHost.ConfigureKestrel(k =>
+        {
+            k.AddServerHeader = false;
+            k.Limits.MaxRequestBodySize = 128 * 1024;
+            k.Limits.KeepAliveTimeout = TimeSpan.FromSeconds(30);
+            k.Listen(_bindAddress, _options.Port, listen =>
+            {
+                if (_options.TlsCertPath != null)
+                    listen.UseHttps(_options.TlsCertPath, _options.TlsCertPassword);
+            });
+        });
+
+        var app = builder.Build();
+        app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15) });
+        app.Run(HandleRequestAsync);
+        _app = app;
+
+        await app.StartAsync(ct).ConfigureAwait(false);
+
+        // Resolve the actual port (relevant when Port == 0).
+        int port = _options.Port;
+        var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses;
+        if (addresses != null)
+        {
+            foreach (var address in addresses)
+            {
+                if (Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Port > 0) { port = uri.Port; break; }
+            }
+        }
+        Port = port;
+        Scheme = _options.TlsCertPath != null ? "https" : "http";
+        LoopbackUrl = $"{Scheme}://127.0.0.1:{port}";
+        var urls = new List<string> { LoopbackUrl };
+        var lan = new List<string>();
+        bool wildcard = _bindAddress.Equals(IPAddress.Any) || _bindAddress.Equals(IPAddress.IPv6Any);
+        if (wildcard || !IPAddress.IsLoopback(_bindAddress))
+        {
+            foreach (var ip in GetLanAddresses())
+            {
+                var url = $"{Scheme}://{ip}:{port}";
+                if (urls.Contains(url, StringComparer.Ordinal)) continue;
+                urls.Add(url);
+                lan.Add(url);
+            }
+        }
+        Urls = urls;
+        LanUrls = lan;
+
+        _pumpTask = Task.Run(() => PumpLoopAsync(_cts.Token));
+        _watchdogTask = Task.Run(() => WatchdogLoopAsync(_cts.Token));
+    }
+
+    private async Task StopCoreAsync()
+    {
+        if (Interlocked.Exchange(ref _stopped, 1) != 0) return;
+        Volatile.Write(ref _stopping, 1);
+
+        var clients = SnapshotClients();
+        if (clients.Count > 0)
+        {
+            // 1. Best-effort serverShutdown to every client.
+            var shutdownBytes = Encoding.UTF8.GetBytes("{\"type\":\"serverShutdown\"}");
+            try
+            {
+                await Task.WhenAll(clients.Select(c => SendAsync(c, shutdownBytes, WebSocketMessageType.Text, _cts.Token)))
+                    .WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+            }
+            catch { /* best effort */ }
+
+            // 2. Close every connection with 1012.
+            try
+            {
+                await Task.WhenAll(clients.Select(c => CloseConnectionAsync(c, (WebSocketCloseStatus)WsCloseRestarting, "Host shutting down")))
+                    .WaitAsync(_options.CloseGrace + TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch { /* best effort */ }
+        }
+
+        // 3. Hard safety: release everything.
+        _arbiter.ReleaseAll();
+
+        // 4. Stop loops and abort anything still connected.
+        try { _cts.Cancel(); } catch { }
+        foreach (var c in SnapshotClients()) c.Abort();
+        try
+        {
+            if (_pumpTask != null) await _pumpTask.ConfigureAwait(false);
+            if (_watchdogTask != null) await _watchdogTask.ConfigureAwait(false);
+        }
+        catch { /* cancellation */ }
+        try
+        {
+            if (clients.Count > 0)
+                await Task.WhenAll(clients.Select(c => c.Completion.Task)).WaitAsync(TimeSpan.FromSeconds(1.5)).ConfigureAwait(false);
+        }
+        catch { /* best effort */ }
+
+        // 5. Stop Kestrel and dispose resources.
+        try { if (_app != null) await _app.StopAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false); } catch { }
+        try { if (_app != null) await _app.DisposeAsync().ConfigureAwait(false); } catch { }
+        _app = null;
+
+        await DisposeCoreAsync().ConfigureAwait(false);
+    }
+
+    private async Task DisposeCoreAsync()
+    {
+        try { _cts.Cancel(); } catch { }
+        if (_ownsScreen) { try { _screen.Dispose(); } catch { } }
+        try { _pairing.Changed -= OnPairingChanged; } catch { }
+        try { _arbiter.EnabledChanged -= OnInputEnabledChanged; } catch { }
+        try { _pairing.Dispose(); } catch { }
+        _cts.Dispose();
+        await Task.CompletedTask.ConfigureAwait(false);
+    }
+
+    // ------------------------------------------------------------------ events
+
+    private void OnPairingChanged()
+    {
+        try { PairingChanged?.Invoke(); } catch { }
+    }
+
+    private void OnInputEnabledChanged(bool enabled)
+    {
+        var text = enabled ? "{\"type\":\"input\",\"enabled\":true}" : "{\"type\":\"input\",\"enabled\":false}";
+        var bytes = Encoding.UTF8.GetBytes(text);
+        foreach (var c in SnapshotClients())
+        {
+            _ = SendAsync(c, bytes, WebSocketMessageType.Text, CancellationToken.None);
+        }
+        try { InputEnabledChanged?.Invoke(enabled); } catch { }
+    }
+
+    // ------------------------------------------------------------------ HTTP pipeline
+
+    private async Task HandleRequestAsync(HttpContext ctx)
+    {
+        try
+        {
+            var path = ctx.Request.Path;
+            bool isApi = path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase);
+            if (isApi)
+            {
+                ctx.Response.Headers["Access-Control-Allow-Origin"] = "*";
+                ctx.Response.Headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
+                ctx.Response.Headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization";
+                if (HttpMethods.IsOptions(ctx.Request.Method)) { ctx.Response.StatusCode = 204; return; }
+                await HandleApiAsync(ctx).ConfigureAwait(false);
+                return;
+            }
+            if (path.Equals("/ws", StringComparison.OrdinalIgnoreCase) || path.Equals("/ws/", StringComparison.OrdinalIgnoreCase))
+            {
+                await HandleWebSocketAsync(ctx).ConfigureAwait(false);
+                return;
+            }
+            await ServeStaticAsync(ctx).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested) { /* client went away */ }
+        catch (Exception ex)
+        {
+            RecordError(ex);
+            if (!ctx.Response.HasStarted)
+            {
+                try
+                {
+                    ctx.Response.Clear();
+                    ctx.Response.StatusCode = 500;
+                    ctx.Response.ContentType = "application/json; charset=utf-8";
+                    await ctx.Response.WriteAsync("{\"error\":\"server_error\",\"message\":\"Internal host error.\"}").ConfigureAwait(false);
+                }
+                catch { }
+            }
+        }
+    }
+
+    private async Task HandleApiAsync(HttpContext ctx)
+    {
+        var path = ctx.Request.Path;
+        var method = ctx.Request.Method;
+
+        if (path.Equals("/api/hello", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!HttpMethods.IsGet(method) && !HttpMethods.IsHead(method)) { await MethodNotAllowedAsync(ctx, "GET, HEAD").ConfigureAwait(false); return; }
+            await WriteJsonAsync(ctx, 200, new
+            {
+                service = "riftdesk",
+                version = RiftDeskOptions.ProductVersion,
+                hostName = _options.HostName,
+                pairing = _pairing.PairingEnabled,
+                pinLength = PairingService.PinLength,
+            }).ConfigureAwait(false);
+            return;
+        }
+
+        if (path.Equals("/api/pair", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!HttpMethods.IsPost(method)) { await MethodNotAllowedAsync(ctx, "POST, OPTIONS").ConfigureAwait(false); return; }
+            await HandlePairAsync(ctx).ConfigureAwait(false);
+            return;
+        }
+
+        if (path.Equals("/api/status", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!HttpMethods.IsGet(method) && !HttpMethods.IsHead(method)) { await MethodNotAllowedAsync(ctx, "GET, HEAD").ConfigureAwait(false); return; }
+            var token = ExtractToken(ctx.Request);
+            var device = _pairing.Authenticate(token);
+            if (device == null)
+            {
+                ctx.Response.Headers["WWW-Authenticate"] = "Bearer";
+                await WriteJsonAsync(ctx, 401, new { error = "unauthorized", message = "A valid pairing token is required." }).ConfigureAwait(false);
+                return;
+            }
+            var size = _screen.DisplaySize;
+            await WriteJsonAsync(ctx, 200, new
+            {
+                hostName = _options.HostName,
+                version = RiftDeskOptions.ProductVersion,
+                display = new { width = size.Width, height = size.Height },
+                inputEnabled = _arbiter.Enabled,
+            }).ConfigureAwait(false);
+            return;
+        }
+
+        await WriteJsonAsync(ctx, 404, new { error = "not_found", message = "Unknown API endpoint." }).ConfigureAwait(false);
+    }
+
+    private async Task HandlePairAsync(HttpContext ctx)
+    {
+        const int maxBody = 64 * 1024;
+        if (ctx.Request.ContentLength is > maxBody)
+        {
+            await WriteJsonAsync(ctx, 400, new { error = "invalid_request", message = "Request body is too large." }).ConfigureAwait(false);
+            return;
+        }
+        byte[]? body;
+        try { body = await ReadBodyAsync(ctx.Request, maxBody, ctx.RequestAborted).ConfigureAwait(false); }
+        catch (Exception)
+        {
+            await WriteJsonAsync(ctx, 400, new { error = "invalid_request", message = "Could not read the request body." }).ConfigureAwait(false);
+            return;
+        }
+        if (body == null)
+        {
+            await WriteJsonAsync(ctx, 400, new { error = "invalid_request", message = "Request body is too large." }).ConfigureAwait(false);
+            return;
+        }
+
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(body); }
+        catch (JsonException)
+        {
+            await WriteJsonAsync(ctx, 400, new { error = "invalid_request", message = "Request body must be valid JSON." }).ConfigureAwait(false);
+            return;
+        }
+
+        using (doc)
+        {
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                await WriteJsonAsync(ctx, 400, new { error = "invalid_request", message = "Request body must be a JSON object." }).ConfigureAwait(false);
+                return;
+            }
+
+            string? pin = null;
+            if (!root.TryGetProperty("pin", out var pinEl) || pinEl.ValueKind != JsonValueKind.String)
+            {
+                await WriteJsonAsync(ctx, 400, new { error = "invalid_request", message = "pin is required and must be a string." }).ConfigureAwait(false);
+                return;
+            }
+            pin = pinEl.GetString() ?? string.Empty;
+            if (pin.Length != PairingService.PinLength || !pin.All(ch => ch >= '0' && ch <= '9'))
+            {
+                await WriteJsonAsync(ctx, 400, new { error = "invalid_request", message = "pin must be a 6-digit string." }).ConfigureAwait(false);
+                return;
+            }
+
+            string? clientName = null;
+            if (root.TryGetProperty("clientName", out var nameEl) && nameEl.ValueKind != JsonValueKind.Null)
+            {
+                if (nameEl.ValueKind != JsonValueKind.String)
+                {
+                    await WriteJsonAsync(ctx, 400, new { error = "invalid_request", message = "clientName must be a string." }).ConfigureAwait(false);
+                    return;
+                }
+                clientName = nameEl.GetString() ?? string.Empty;
+                clientName = clientName.Trim();
+                if (clientName.Length > PairingService.MaxClientNameLength)
+                {
+                    await WriteJsonAsync(ctx, 400, new { error = "invalid_request", message = "clientName must be at most 64 characters." }).ConfigureAwait(false);
+                    return;
+                }
+                if (clientName.Any(ch => ch < 0x20 || ch == 0x7f))
+                {
+                    await WriteJsonAsync(ctx, 400, new { error = "invalid_request", message = "clientName must contain printable characters only." }).ConfigureAwait(false);
+                    return;
+                }
+            }
+
+            var remoteIp = NormalizeRemoteIp(ctx.Connection.RemoteIpAddress);
+            var result = _pairing.TryPair(pin, clientName, remoteIp);
+            switch (result.Status)
+            {
+                case PairStatus.Success:
+                    await WriteJsonAsync(ctx, 200, new
+                    {
+                        token = result.Token,
+                        hostName = _options.HostName,
+                        version = RiftDeskOptions.ProductVersion,
+                    }).ConfigureAwait(false);
+                    return;
+                case PairStatus.RateLimited:
+                    ctx.Response.Headers["Retry-After"] = result.RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    await WriteJsonAsync(ctx, 429, new
+                    {
+                        error = "rate_limited",
+                        message = $"Too many attempts. Try again in {result.RetryAfterSeconds} seconds.",
+                        retryAfterSeconds = result.RetryAfterSeconds,
+                    }).ConfigureAwait(false);
+                    return;
+                case PairStatus.PairingDisabled:
+                    await WriteJsonAsync(ctx, 503, new { error = "pairing_disabled", message = "Pairing is disabled on this host." }).ConfigureAwait(false);
+                    return;
+                default:
+                    await WriteJsonAsync(ctx, 401, new { error = "invalid_pin", message = "That PIN is not valid. Check the PIN shown on the host." }).ConfigureAwait(false);
+                    return;
+            }
+        }
+    }
+
+    /// <summary>Reads the request body; returns null when it exceeds <paramref name="maxBytes"/>.</summary>
+    private static async Task<byte[]?> ReadBodyAsync(HttpRequest request, int maxBytes, CancellationToken ct)
+    {
+        using var ms = new MemoryStream();
+        var buffer = ArrayPool<byte>.Shared.Rent(8192);
+        try
+        {
+            while (true)
+            {
+                int read = await request.Body.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+                if (read <= 0) break;
+                ms.Write(buffer, 0, read);
+                if (ms.Length > maxBytes) return null;
+            }
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
+        return ms.ToArray();
+    }
+
+    private static async Task MethodNotAllowedAsync(HttpContext ctx, string allow)
+    {
+        ctx.Response.Headers.Allow = allow;
+        await WriteJsonAsync(ctx, 405, new { error = "method_not_allowed", message = "Method not allowed." }).ConfigureAwait(false);
+    }
+
+    private static async Task WriteJsonAsync(HttpContext ctx, int status, object payload)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOpts);
+        ctx.Response.StatusCode = status;
+        ctx.Response.ContentType = "application/json; charset=utf-8";
+        ctx.Response.ContentLength = bytes.Length;
+        if (HttpMethods.IsHead(ctx.Request.Method)) return;
+        await ctx.Response.Body.WriteAsync(bytes, ctx.RequestAborted).ConfigureAwait(false);
+    }
+
+    private static string? ExtractToken(HttpRequest request)
+    {
+        string? token = null;
+        if (request.Query.TryGetValue("token", out var values))
+        {
+            token = values.Count > 0 ? values[0] : null;
+        }
+        if (string.IsNullOrEmpty(token))
+        {
+            var header = request.Headers.Authorization.ToString();
+            if (!string.IsNullOrEmpty(header) && header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+                token = header["Bearer ".Length..].Trim();
+        }
+        return string.IsNullOrEmpty(token) ? null : token;
+    }
+
+    private static string? NormalizeRemoteIp(IPAddress? address)
+    {
+        if (address == null) return null;
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        return address.ToString();
+    }
+
+    // ------------------------------------------------------------------ static files
+
+    private async Task ServeStaticAsync(HttpContext ctx)
+    {
+        if (!HttpMethods.IsGet(ctx.Request.Method) && !HttpMethods.IsHead(ctx.Request.Method))
+        {
+            ctx.Response.StatusCode = 405;
+            ctx.Response.Headers.Allow = "GET, HEAD";
+            ctx.Response.ContentType = "text/plain; charset=utf-8";
+            await ctx.Response.WriteAsync("Method not allowed.").ConfigureAwait(false);
+            return;
+        }
+
+        var rawPath = ctx.Request.Path.Value ?? "/";
+        string decoded;
+        try { decoded = Uri.UnescapeDataString(rawPath); }
+        catch { await WriteTextAsync(ctx, 400, "Bad request.").ConfigureAwait(false); return; }
+        if (decoded.Contains('\0') || decoded.Contains("..", StringComparison.Ordinal) || decoded.Contains('\\'))
+        {
+            await WriteTextAsync(ctx, 404, "Not found.").ConfigureAwait(false);
+            return;
+        }
+
+        var index = Path.Combine(_webRoot, "index.html");
+        if (!Directory.Exists(_webRoot))
+        {
+            if (decoded is "/" or "" or "/index.html")
+                await WriteHtmlAsync(ctx, 200, MissingWebRootHtml()).ConfigureAwait(false);
+            else
+                await WriteTextAsync(ctx, 404, "Not found.").ConfigureAwait(false);
+            return;
+        }
+
+        var rel = decoded.TrimStart('/');
+        if (rel.Length == 0) rel = "index.html";
+        var rootWithSep = _webRoot.EndsWith(Path.DirectorySeparatorChar) ? _webRoot : _webRoot + Path.DirectorySeparatorChar;
+        var candidate = Path.GetFullPath(Path.Combine(_webRoot, rel.Replace('/', Path.DirectorySeparatorChar)));
+        if (!candidate.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
+        {
+            await WriteTextAsync(ctx, 404, "Not found.").ConfigureAwait(false);
+            return;
+        }
+
+        if (!File.Exists(candidate))
+        {
+            // SPA fallback: extension-less routes go to index.html when it exists; otherwise a clear hint.
+            if (Path.GetExtension(rel).Length == 0)
+            {
+                if (File.Exists(index)) candidate = index;
+                else { await WriteHtmlAsync(ctx, 200, MissingWebRootHtml()).ConfigureAwait(false); return; }
+            }
+            else
+            {
+                await WriteTextAsync(ctx, 404, "Not found.").ConfigureAwait(false);
+                return;
+            }
+        }
+
+        var contentType = ContentTypes.TryGetValue(Path.GetExtension(candidate), out var ct) ? ct : "application/octet-stream";
+        var info = new FileInfo(candidate);
+        ctx.Response.StatusCode = 200;
+        ctx.Response.ContentType = contentType;
+        ctx.Response.Headers.CacheControl = "no-cache";
+        ctx.Response.ContentLength = info.Length;
+        if (HttpMethods.IsHead(ctx.Request.Method)) return;
+        await ctx.Response.SendFileAsync(candidate, ctx.RequestAborted).ConfigureAwait(false);
+    }
+
+    private static async Task WriteTextAsync(HttpContext ctx, int status, string text)
+    {
+        ctx.Response.StatusCode = status;
+        ctx.Response.ContentType = "text/plain; charset=utf-8";
+        if (HttpMethods.IsHead(ctx.Request.Method)) return;
+        await ctx.Response.WriteAsync(text).ConfigureAwait(false);
+    }
+
+    private static async Task WriteHtmlAsync(HttpContext ctx, int status, string html)
+    {
+        ctx.Response.StatusCode = status;
+        ctx.Response.ContentType = "text/html; charset=utf-8";
+        if (HttpMethods.IsHead(ctx.Request.Method)) return;
+        await ctx.Response.WriteAsync(html).ConfigureAwait(false);
+    }
+
+    private string MissingWebRootHtml()
+    {
+        var path = WebUtility.HtmlEncode(_webRoot);
+        return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
+               "<title>RiftDesk host</title><style>" +
+               "html,body{margin:0;height:100%;background:#070b12;color:#f2f6fb;font:15px/1.55 'Segoe UI',system-ui,sans-serif}" +
+               "main{max-width:640px;margin:0 auto;padding:56px 24px}" +
+               "h1{font-size:22px;margin:0 0 4px;letter-spacing:-.02em}span{color:#c8ff4d}" +
+               "p{color:#b9c6d6;margin:14px 0}code{font:13px Consolas,monospace;background:#0e1622;border:1px solid #1e2a3a;border-radius:6px;padding:2px 6px;color:#cfe3ff}" +
+               "pre{background:#0e1622;border:1px solid #1e2a3a;border-radius:10px;padding:14px 16px;overflow:auto;font:13px/1.5 Consolas,monospace;color:#cfe3ff}" +
+               "ul{color:#b9c6d6;padding-left:20px}li{margin:4px 0}" +
+               "</style></head><body><main>" +
+               "<h1>RiftDesk <span>host</span> is running</h1>" +
+               "<p>The web client has not been built yet, so there is nothing to serve at this address.</p>" +
+               "<p>Expected web root: <code>" + path + "</code></p>" +
+               "<p>Build the client and restart the host (or point <code>--webroot</code> at the build output):</p>" +
+               "<pre>cd client\npnpm install\npnpm build\n# then restart the host with --webroot client/dist</pre>" +
+               "<p>The host API is already live:</p><ul>" +
+               "<li><code>GET /api/hello</code> — public host info</li>" +
+               "<li><code>POST /api/pair</code> — exchange the host PIN for a token</li>" +
+               "<li><code>GET /api/status</code> — authenticated status</li>" +
+               "<li><code>WS /ws?token=…</code> — screen stream and input</li>" +
+               "</ul></main></body></html>";
+    }
+
+    // ------------------------------------------------------------------ WebSocket: accept + lifecycle
+
+    private async Task HandleWebSocketAsync(HttpContext ctx)
+    {
+        if (!ctx.WebSockets.IsWebSocketRequest)
+        {
+            await WriteJsonAsync(ctx, 400, new { error = "bad_request", message = "Expected a WebSocket upgrade request." }).ConfigureAwait(false);
+            return;
+        }
+
+        var token = ExtractToken(ctx.Request);
+        var device = _pairing.Authenticate(token);
+        if (device == null)
+        {
+            ctx.Response.Headers["WWW-Authenticate"] = "Bearer";
+            await WriteJsonAsync(ctx, 401, new { error = "unauthorized", message = "A valid pairing token is required." }).ConfigureAwait(false);
+            return;
+        }
+
+        if (IsStopping)
+        {
+            await WriteJsonAsync(ctx, 503, new { error = "shutting_down", message = "The host is shutting down." }).ConfigureAwait(false);
+            return;
+        }
+
+        WebSocket socket;
+        try
+        {
+            socket = await ctx.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            RecordError(ex);
+            return;
+        }
+
+        var id = "c-" + Interlocked.Increment(ref _nextClientNumber).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var remote = NormalizeRemoteIp(ctx.Connection.RemoteIpAddress) ?? "unknown";
+        var conn = new Connection(id, device.ClientName, remote, socket);
+        AddClient(conn);
+        try
+        {
+            await RunConnectionAsync(conn, _cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            RecordError(ex);
+            conn.Abort();
+        }
+        finally
+        {
+            conn.Completion.TrySetResult();
+        }
+    }
+
+    private void AddClient(Connection conn)
+    {
+        lock (_clientGate) _clients[conn.Id] = conn;
+        Volatile.Write(ref _clientCount, _clients.Count);
+        try { _captureWake.Release(); } catch (SemaphoreFullException) { }
+        try { ClientsChanged?.Invoke(); } catch { }
+    }
+
+    private void RemoveClient(Connection conn)
+    {
+        bool removed;
+        lock (_clientGate) removed = _clients.Remove(conn.Id);
+        if (removed)
+        {
+            Volatile.Write(ref _clientCount, _clients.Count);
+            try { ClientsChanged?.Invoke(); } catch { }
+        }
+    }
+
+    private List<Connection> SnapshotClients()
+    {
+        lock (_clientGate) return _clients.Values.ToList();
+    }
+
+    private async Task RunConnectionAsync(Connection conn, CancellationToken serverCt)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
+        var ct = linked.Token;
+        var size = _screen.DisplaySize;
+        try
+        {
+            var welcome = JsonSerializer.Serialize(new
+            {
+                type = "welcome",
+                hostName = _options.HostName,
+                version = RiftDeskOptions.ProductVersion,
+                display = new { width = size.Width, height = size.Height },
+                stream = new { fps = _options.Fps, quality = _options.JpegQuality },
+                inputEnabled = _arbiter.Enabled,
+                clientId = conn.Id,
+            }, JsonOpts);
+            if (!await SendAsync(conn, Encoding.UTF8.GetBytes(welcome), WebSocketMessageType.Text, ct).ConfigureAwait(false))
+                return;
+
+            var receive = ReceiveLoopAsync(conn, ct);
+            var frames = FrameLoopAsync(conn, ct, size);
+            await receive.ConfigureAwait(false);
+            linked.Cancel();
+            try { await frames.ConfigureAwait(false); } catch { }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { RecordError(ex); }
+        finally
+        {
+            try { linked.Cancel(); } catch { }
+            // Hard safety: whatever happened to this socket, release everything it held, right now.
+            _arbiter.ReleaseConnection(conn.Id);
+            RemoveClient(conn);
+            try { await conn.SendCloseAsync(WebSocketCloseStatus.NormalClosure, "Closing").ConfigureAwait(false); } catch { }
+            try { conn.Socket.Abort(); } catch { }
+            try { conn.Socket.Dispose(); } catch { }
+            conn.Completion.TrySetResult();
+        }
+    }
+
+    private async Task CloseConnectionAsync(Connection conn, WebSocketCloseStatus status, string description)
+    {
+        if (Interlocked.Exchange(ref conn.CloseRequested, 1) != 0)
+        {
+            await WaitOrAbortAsync(conn).ConfigureAwait(false);
+            return;
+        }
+        try { await conn.SendCloseAsync(status, description).ConfigureAwait(false); } catch { }
+        await WaitOrAbortAsync(conn).ConfigureAwait(false);
+    }
+
+    private async Task WaitOrAbortAsync(Connection conn)
+    {
+        var completed = await Task.WhenAny(conn.Completion.Task, Task.Delay(_options.CloseGrace)).ConfigureAwait(false);
+        if (completed != conn.Completion.Task) conn.Abort();
+    }
+
+    // ------------------------------------------------------------------ WebSocket: receive
+
+    private async Task ReceiveLoopAsync(Connection conn, CancellationToken ct)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(8192);
+        using var ms = new MemoryStream();
+        bool discard = false;
+        int violations = 0;
+        try
+        {
+            while (!ct.IsCancellationRequested && conn.Socket.State == WebSocketState.Open)
+            {
+                ValueWebSocketReceiveResult result;
+                try
+                {
+                    result = await conn.Socket.ReceiveAsync(buffer.AsMemory(), ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { return; }
+                catch (WebSocketException) { return; }
+                catch (ObjectDisposedException) { return; }
+                catch (Exception) { return; }
+
+                Volatile.Write(ref conn.LastMessageTick, Environment.TickCount64);
+
+                if (result.MessageType == WebSocketMessageType.Close)
+                {
+                    var status = conn.Socket.CloseStatus ?? WebSocketCloseStatus.NormalClosure;
+                    await conn.SendCloseAsync(status, conn.Socket.CloseStatusDescription ?? "Closing").ConfigureAwait(false);
+                    return;
+                }
+
+                if (discard)
+                {
+                    if (result.EndOfMessage) discard = false;
+                    continue;
+                }
+
+                if (ms.Length + result.Count > _options.MaxInboundMessageBytes)
+                {
+                    ms.SetLength(0);
+                    discard = !result.EndOfMessage;
+                    violations++;
+                    await TrySendErrorAsync(conn, "bad_message", $"Message exceeds {_options.MaxInboundMessageBytes} bytes.", ct).ConfigureAwait(false);
+                    if (violations >= _options.MaxAbuseBeforeClose)
+                    {
+                        await conn.SendCloseAsync((WebSocketCloseStatus)WsClosePolicy, "Too many malformed messages").ConfigureAwait(false);
+                        return;
+                    }
+                    continue;
+                }
+
+                if (result.Count > 0) ms.Write(buffer, 0, result.Count);
+                if (!result.EndOfMessage) continue;
+
+                var payload = ms.ToArray();
+                ms.SetLength(0);
+
+                if (result.MessageType == WebSocketMessageType.Binary)
+                {
+                    violations++;
+                    await TrySendErrorAsync(conn, "bad_message", "Binary messages are not accepted from clients.", ct).ConfigureAwait(false);
+                    if (violations >= _options.MaxAbuseBeforeClose) return;
+                    continue;
+                }
+
+                var error = await ProcessTextAsync(conn, payload, ct).ConfigureAwait(false);
+                if (error != null)
+                {
+                    violations++;
+                    await TrySendErrorAsync(conn, "bad_message", error, ct).ConfigureAwait(false);
+                    if (violations >= _options.MaxAbuseBeforeClose)
+                    {
+                        await conn.SendCloseAsync((WebSocketCloseStatus)WsClosePolicy, "Too many malformed messages").ConfigureAwait(false);
+                        return;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    /// <summary>Handles one text message. Returns an error description for malformed input, or null.</summary>
+    private async Task<string?> ProcessTextAsync(Connection conn, byte[] payload, CancellationToken ct)
+    {
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(payload); }
+        catch (JsonException) { return "Message must be valid JSON."; }
+
+        using (doc)
+        {
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return "Message must be a JSON object.";
+            if (!root.TryGetProperty("type", out var typeEl) || typeEl.ValueKind != JsonValueKind.String)
+                return "Message is missing a string 'type'.";
+            var type = typeEl.GetString();
+
+            switch (type)
+            {
+                case "ping":
+                {
+                    var t = root.TryGetProperty("t", out var tEl) ? tEl.GetRawText() : "null";
+                    await SendAsync(conn, Encoding.UTF8.GetBytes("{\"type\":\"pong\",\"t\":" + t + "}"), WebSocketMessageType.Text, ct).ConfigureAwait(false);
+                    return null;
+                }
+                case "ack":
+                {
+                    if (root.TryGetProperty("seq", out var seqEl) && seqEl.ValueKind == JsonValueKind.Number && seqEl.TryGetUInt32(out var seq))
+                    {
+                        long current = Volatile.Read(ref conn.AckedSeq);
+                        if (seq > current) Volatile.Write(ref conn.AckedSeq, seq);
+                        var previous = Interlocked.Exchange(ref conn.AckSignal, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                        previous.TrySetResult();
+                    }
+                    return null;
+                }
+                case "key":
+                {
+                    var action = GetString(root, "action");
+                    var code = GetString(root, "code");
+                    if (action is not ("down" or "up")) return "key.action must be 'down' or 'up'.";
+                    if (string.IsNullOrEmpty(code)) return "key.code is required.";
+                    if (!TryGetSource(root, out var source, out var sourceError)) return sourceError;
+                    if (!KeyMap.IsSupported(code))
+                    {
+                        await TrySendErrorAsync(conn, "unsupported_key", "Unsupported key code: " + code, ct).ConfigureAwait(false);
+                        return null;
+                    }
+                    if (action == "down") _arbiter.KeyDown(conn.Id, source, code!);
+                    else _arbiter.KeyUp(conn.Id, source, code!);
+                    return null;
+                }
+                case "mouse":
+                {
+                    var action = GetString(root, "action");
+                    switch (action)
+                    {
+                        case "move":
+                        {
+                            if (!TryGetNumber(root, "x", out var x) || !TryGetNumber(root, "y", out var y))
+                                return "mouse.x and mouse.y must be numbers.";
+                            _arbiter.MouseMoveAbsolute(x, y);
+                            return null;
+                        }
+                        case "moveRel":
+                        {
+                            if (!TryGetNumber(root, "dx", out var dx) || !TryGetNumber(root, "dy", out var dy))
+                                return "mouse.dx and mouse.dy must be numbers.";
+                            _arbiter.MouseMoveRelative(ToClampedInt(dx, InputArbiter.RelativeMoveLimit), ToClampedInt(dy, InputArbiter.RelativeMoveLimit));
+                            return null;
+                        }
+                        case "wheel":
+                        {
+                            if (!TryGetNumber(root, "deltaY", out var delta))
+                                return "mouse.deltaY must be a number.";
+                            _arbiter.MouseWheel(ToClampedInt(delta, InputArbiter.WheelLimit));
+                            return null;
+                        }
+                        case "down":
+                        case "up":
+                        {
+                            if (!TryGetSource(root, out var source, out var sourceError)) return sourceError;
+                            var buttonName = GetString(root, "button");
+                            MouseButton? button = buttonName switch
+                            {
+                                "left" => MouseButton.Left,
+                                "right" => MouseButton.Right,
+                                "middle" => MouseButton.Middle,
+                                _ => null,
+                            };
+                            if (button == null) return "mouse.button must be 'left', 'right' or 'middle'.";
+                            if (action == "down") _arbiter.MouseDown(conn.Id, source, button.Value);
+                            else _arbiter.MouseUp(conn.Id, source, button.Value);
+                            return null;
+                        }
+                        default:
+                            return "Unsupported mouse action.";
+                    }
+                }
+                case "releaseAll":
+                    _arbiter.ReleaseConnection(conn.Id);
+                    return null;
+                default:
+                    return null; // unknown types are ignored
+            }
+        }
+    }
+
+    private static string? GetString(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+
+    private static bool TryGetNumber(JsonElement root, string name, out double value)
+    {
+        value = 0;
+        if (!root.TryGetProperty(name, out var el) || el.ValueKind != JsonValueKind.Number) return false;
+        if (!el.TryGetDouble(out value)) return false;
+        return double.IsFinite(value);
+    }
+
+    private static bool TryGetSource(JsonElement root, out string source, out string? error)
+    {
+        source = string.Empty;
+        error = null;
+        if (!root.TryGetProperty("source", out var el) || el.ValueKind != JsonValueKind.String)
+        {
+            error = "source is required and must be a string of 1-80 characters.";
+            return false;
+        }
+        var value = el.GetString() ?? string.Empty;
+        if (value.Length is < 1 or > 80)
+        {
+            error = "source must be 1-80 characters.";
+            return false;
+        }
+        source = value;
+        return true;
+    }
+
+    private static int ToClampedInt(double value, int limit)
+    {
+        var clamped = Math.Clamp(value, -limit, limit);
+        return (int)Math.Round(clamped, MidpointRounding.AwayFromZero);
+    }
+
+    // ------------------------------------------------------------------ WebSocket: send + frames
+
+    private async Task<bool> TrySendErrorAsync(Connection conn, string code, string message, CancellationToken ct)
+    {
+        var json = JsonSerializer.Serialize(new { type = "error", code, message }, JsonOpts);
+        return await SendAsync(conn, Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, ct).ConfigureAwait(false);
+    }
+
+    private async Task<bool> SendAsync(Connection conn, byte[] payload, WebSocketMessageType messageType, CancellationToken ct)
+    {
+        if (conn.Socket.State != WebSocketState.Open) return false;
+        bool acquired = false;
+        try
+        {
+            await conn.SendLock.WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+            acquired = true;
+            if (conn.Socket.State != WebSocketState.Open) return false;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(_options.SendTimeout);
+            await conn.Socket.SendAsync(payload.AsMemory(), messageType, endOfMessage: true, timeout.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (Exception)
+        {
+            // A failed/timed-out send means the socket is unusable; abort so the receive loop unwinds and input is released.
+            conn.Abort();
+            return false;
+        }
+        finally
+        {
+            if (acquired) conn.SendLock.Release();
+        }
+    }
+
+    private async Task FrameLoopAsync(Connection conn, CancellationToken ct, System.Drawing.Size size)
+    {
+        uint seq = 0;
+        long lastGeneration = 0;
+        while (!ct.IsCancellationRequested)
+        {
+            long generation;
+            byte[]? jpeg = null;
+            while (true)
+            {
+                lock (_frameGate)
+                {
+                    if (_frameGeneration > lastGeneration && _frameBytes != null)
+                    {
+                        generation = _frameGeneration;
+                        jpeg = _frameBytes;
+                    }
+                    else generation = 0;
+                }
+                if (jpeg != null) break;
+
+                var signal = Volatile.Read(ref _frameSignal);
+                lock (_frameGate)
+                {
+                    if (_frameGeneration > lastGeneration && _frameBytes != null) continue; // frame arrived before we waited
+                }
+                try { await signal.Task.WaitAsync(ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return; }
+                catch (TimeoutException) { return; }
+            }
+
+            lastGeneration = generation;
+            seq = unchecked(seq + 1);
+            var frame = FrameProtocol.BuildFrame(seq, size.Width, size.Height, jpeg);
+            if (!await SendAsync(conn, frame, WebSocketMessageType.Binary, ct).ConfigureAwait(false)) return;
+            Interlocked.Increment(ref conn.FramesSent);
+            await WaitForAckAsync(conn, seq, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task WaitForAckAsync(Connection conn, uint seq, CancellationToken ct)
+    {
+        long deadline = Environment.TickCount64 + (long)_options.AckTimeout.TotalMilliseconds;
+        while (!ct.IsCancellationRequested && Volatile.Read(ref conn.AckedSeq) < seq)
+        {
+            int remaining = (int)(deadline - Environment.TickCount64);
+            if (remaining <= 0) return; // no ack in time: send the next frame anyway (~1 fps for non-acking clients)
+            var signal = Volatile.Read(ref conn.AckSignal);
+            try { await signal.Task.WaitAsync(TimeSpan.FromMilliseconds(remaining), ct).ConfigureAwait(false); }
+            catch (TimeoutException) { return; }
+            catch (OperationCanceledException) { return; }
+        }
+    }
+
+    // ------------------------------------------------------------------ capture pump + watchdog
+
+    private async Task PumpLoopAsync(CancellationToken ct)
+    {
+        var interval = TimeSpan.FromMilliseconds(1000.0 / _options.Fps);
+        while (!ct.IsCancellationRequested)
+        {
+            if (Volatile.Read(ref _clientCount) == 0)
+            {
+                try { await _captureWake.WaitAsync(ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+                continue;
+            }
+
+            var started = Stopwatch.GetTimestamp();
+            byte[]? jpeg = null;
+            try { jpeg = _screen.CaptureJpeg(_options.JpegQuality); }
+            catch (Exception ex)
+            {
+                Interlocked.Increment(ref _captureErrorCount);
+                Volatile.Write(ref _lastCaptureError, ex.GetType().Name + ": " + ex.Message);
+            }
+
+            if (jpeg != null && jpeg.Length > 0)
+            {
+                lock (_frameGate)
+                {
+                    _frameBytes = jpeg;
+                    _frameGeneration++;
+                }
+                var previous = Interlocked.Exchange(ref _frameSignal, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                previous.TrySetResult();
+                var captured = Interlocked.Increment(ref _framesCaptured);
+                try { FrameCaptured?.Invoke(captured); } catch { }
+            }
+
+            var elapsed = Stopwatch.GetElapsedTime(started);
+            var delay = interval - elapsed;
+            if (delay > TimeSpan.Zero)
+            {
+                try { await Task.Delay(delay, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+            }
+        }
+    }
+
+    private async Task WatchdogLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try { await Task.Delay(_options.HeartbeatCheckInterval, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { break; }
+
+            long now = Environment.TickCount64;
+            long timeoutMs = (long)_options.HeartbeatTimeout.TotalMilliseconds;
+            foreach (var c in SnapshotClients())
+            {
+                if (Volatile.Read(ref c.CloseRequested) != 0) continue;
+                if (now - Volatile.Read(ref c.LastMessageTick) < timeoutMs) continue;
+                _ = CloseConnectionAsync(c, (WebSocketCloseStatus)WsCloseHeartbeat, "Heartbeat timeout");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private void RecordError(Exception ex)
+    {
+        Volatile.Write(ref _lastErrorText, ex.GetType().Name + ": " + ex.Message);
+        Interlocked.Increment(ref _errorCount);
+    }
+
+    private string? _lastErrorText;
+    private long _errorCount;
+    public string? LastError => Volatile.Read(ref _lastErrorText);
+    public long ErrorCount => Interlocked.Read(ref _errorCount);
+
+    private static IEnumerable<string> GetLanAddresses()
+    {
+        var result = new List<string>();
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+                foreach (var unicast in nic.GetIPProperties().UnicastAddresses)
+                {
+                    if (unicast.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                    var ip = unicast.Address.ToString();
+                    if (!result.Contains(ip, StringComparer.Ordinal)) result.Add(ip);
+                }
+            }
+        }
+        catch { /* enumeration is best effort */ }
+        return result;
+    }
+
+    // ------------------------------------------------------------------ connection state
+
+    private sealed class Connection
+    {
+        public Connection(string id, string clientName, string remoteAddress, WebSocket socket)
+        {
+            Id = id;
+            ClientName = clientName;
+            RemoteAddress = remoteAddress;
+            Socket = socket;
+            ConnectedAt = DateTimeOffset.UtcNow;
+            LastMessageTick = Environment.TickCount64;
+        }
+
+        public string Id { get; }
+        public string ClientName { get; }
+        public string RemoteAddress { get; }
+        public WebSocket Socket { get; }
+        public DateTimeOffset ConnectedAt { get; }
+        public SemaphoreSlim SendLock { get; } = new(1, 1);
+        public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public long LastMessageTick;
+        public long AckedSeq;
+        public TaskCompletionSource AckSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int CloseRequested;
+        public long FramesSent;
+
+        public void Abort()
+        {
+            try { Socket.Abort(); } catch { }
+        }
+
+        /// <summary>Sends a close frame if the socket still allows it. Never throws.</summary>
+        public async Task SendCloseAsync(WebSocketCloseStatus status, string description)
+        {
+            bool acquired = false;
+            try
+            {
+                await SendLock.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                acquired = true;
+                if (Socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                {
+                    await Socket.CloseOutputAsync(status, description, CancellationToken.None)
+                        .WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                }
+            }
+            catch { /* best effort */ }
+            finally
+            {
+                if (acquired) SendLock.Release();
+            }
+        }
+    }
+}
