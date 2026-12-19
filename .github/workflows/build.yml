@@ -91,7 +91,7 @@ jobs:
         uses: android-actions/setup-android@v4
       - name: Install Android platform and build tools
         if: steps.check-secrets.outputs.configured == 'true'
-        run: sdkmanager --install "platforms;android-37" "build-tools;37.0.0" > /dev/null
+        run: sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
       - name: Install client dependencies
         if: steps.check-secrets.outputs.configured == 'true'
         working-directory: client
