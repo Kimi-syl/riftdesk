@@ -51,7 +51,7 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 | Web client | Settings: sensitivity (0.2-5.0), overlay opacity, tap-canvas behaviour, **Release all keys** panic button | [x] |
 | Web client | PWA: manifest, icons, offline app-shell service worker (never caches `/api` or `/ws`), standalone, safe areas, fullscreen | [x] |
 | Web client | Capacitor-aware: absolute host URLs, token per host origin, works from the native bundle origin | [x] |
-| Mobile shells | Capacitor 7 Android + iOS projects (`com.riftdesk.app`, webDir `../client/dist`), cleartext/ATS for LAN HTTP, dark background, both orientations | [x] signed Android APK + unsigned iOS IPA built in GitHub Actions; installing on iPhone requires Apple signing |
+| Mobile shells | Capacitor 9 Android + iOS projects (`com.riftdesk.app`, webDir `../client/dist`), cleartext/ATS for LAN HTTP, dark background, both orientations | [x] signed Android APK + unsigned iOS IPA built in GitHub Actions; installing on iPhone requires Apple signing |
 | Tooling | `scripts/build.ps1` one-command release build (client + tests + self-contained single-file host + zip) | [x] |
 | Tooling | `scripts/run-host.ps1`, `scripts/dev.ps1` | [x] |
 | Not in 0.1.0 | Audio streaming, clipboard sync, file transfer, gamepad emulation, cloud relay, view-only role, per-device revoke UI, auto-update | [ ] |
@@ -86,7 +86,7 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 ### Requirements
 
 - **To run the release build:** Windows 10/11 x64. Nothing else - the host is a self-contained single-file exe.
-- **To build from source:** Node.js 22+ (npm), .NET 8 SDK, PowerShell (Windows PowerShell 5.1+ or PowerShell 7). Optional: Android Studio for Android, macOS + Xcode for iOS.
+- **To build from source:** Node.js 24+ (npm), .NET 8 SDK, PowerShell (Windows PowerShell 5.1+ or PowerShell 7). Optional: Android Studio for Android, macOS + Xcode for iOS.
 - **To connect:** a phone/tablet/second PC on the **same network** with a current browser (Chrome, Edge, Safari 16+, Firefox).
 
 ### 1. Start the host on your gaming PC
@@ -211,7 +211,7 @@ The full threat model and operator guidance live in [docs/SECURITY.md](docs/SECU
 | `host/RiftDesk.Tests` | xUnit tests for Core (fake input sink + fake screen, ephemeral ports) |
 | `host/RiftDesk.InputProbe` | QA console tool that watches real key state and self-tests the real injection path |
 | `client/` | React + TypeScript + Vite PWA (overlay, layout editor, service worker, icons) |
-| `mobile/` | Capacitor 7 Android/iOS shells + sync/build scripts |
+| `mobile/` | Capacitor 9 Android/iOS shells + sync/build scripts |
 | `scripts/` | `build.ps1`, `run-host.ps1`, `dev.ps1` |
 | `docs/` | `PROTOCOL.md`, `ARCHITECTURE.md`, `SECURITY.md`, `MOBILE.md`, `DEPLOY.md` |
 | `qa/` | Independent E2E evidence: screenshots, logs, `REPORT.md` |
@@ -221,7 +221,7 @@ The full threat model and operator guidance live in [docs/SECURITY.md](docs/SECU
 
 ## Development setup
 
-Prerequisites: **Node.js 22+**, **.NET 8 SDK**, **PowerShell 5.1+** (the built-in Windows PowerShell is enough; PowerShell 7 works too). Windows 10/11 for the host (it uses Win32 capture/input APIs).
+Prerequisites: **Node.js 24+**, **.NET 8 SDK**, **PowerShell 5.1+** (the built-in Windows PowerShell is enough; PowerShell 7 works too). Windows 10/11 for the host (it uses Win32 capture/input APIs).
 
 ```powershell
 # from the repository root
@@ -353,7 +353,7 @@ For a local signed release, set the same values as environment variables (except
 
 ## Mobile native build
 
-The `mobile/` folder is a **Capacitor 7** project (`appId com.riftdesk.app`, `appName RiftDesk`, `webDir ../client/dist`) with checked-in `android/` and `ios/` native projects. It bundles the same web client; it never embeds the host.
+The `mobile/` folder is a **Capacitor 9** project (`appId com.riftdesk.app`, `appName RiftDesk`, `webDir ../client/dist`) with checked-in `android/` and `ios/` native projects. It bundles the same web client; it never embeds the host.
 
 ```powershell
 cd mobile

@@ -30,7 +30,7 @@ How to get RiftDesk running on your gaming PC, reach it from a phone or second P
 | Gaming PC (host) | Windows 10/11 x64. Nothing else for the release build - `RiftDesk.Host.exe` is a self-contained single-file exe (no .NET install needed). |
 | Phone / tablet / second PC (client) | A current browser: Chrome, Edge, Safari 16+, Firefox. Same LAN as the PC (or the same Tailscale tailnet). |
 | Native app (optional) | Android device + APK, or iPhone/iPad + IPA. Build steps in [docs/MOBILE.md](MOBILE.md). |
-| Building from source | Node.js 22+, .NET 8 SDK, PowerShell 5.1+ (Windows PowerShell or PowerShell 7). |
+| Building from source | Node.js 24+, .NET 8 SDK, PowerShell 5.1+ (Windows PowerShell or PowerShell 7). |
 
 Release artifacts (produced by `scripts/build.ps1`):
 

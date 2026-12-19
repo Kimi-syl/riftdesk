@@ -17,6 +17,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # System.Drawing.Common 11+ requires net10; the host remains on .NET 8 LTS.
+      - dependency-name: System.Drawing.Common
+        update-types: ['version-update:semver-major']
 
   - package-ecosystem: github-actions
     directory: /

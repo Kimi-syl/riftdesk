@@ -26,12 +26,12 @@ scripts/build.ps1       release build of host + client; mobile shells are built 
 
 | Target | You need | Notes |
 | --- | --- | --- |
-| Web assets (both) | Node.js 22+, npm | `npm --prefix client install` then `npm --prefix client run build`, or `npm --prefix mobile run build:client`. |
+| Web assets (both) | Node.js 24+, npm | `npm --prefix client install` then `npm --prefix client run build`, or `npm --prefix mobile run build:client`. |
 | Android | Android Studio (Ladybug 2024.2.1 or newer recommended) with Android SDK **API 35** and build-tools, plus a **JDK 21** (Android Studio's bundled JBR 21 works). Set `JAVA_HOME` or use Studio's embedded JDK. | Capacitor 7 targets `compileSdk 35` / `targetSdk 35`, `minSdk 23`. `ANDROID_HOME` should point at your SDK (`%LOCALAPPDATA%\Android\Sdk`). |
 | iOS | **macOS** with **Xcode 16+**, command-line tools, and CocoaPods (`sudo gem install cocoapods` or `brew install cocoapods`). | Capacitor 7's iOS deployment target is iOS 14+. iOS builds cannot be produced on Windows. |
 | Device | Android phone with USB debugging enabled, or iPhone/iPad with a development team for signing. | Emulators/simulators work too, but a real device is the realistic target for gaming latency. |
 
-`mobile/node_modules` is installed with `npm --prefix mobile install` (Capacitor 7.6.x CLI, core, android, ios, TypeScript).
+`mobile/node_modules` is installed with `npm --prefix mobile install` (Capacitor 9.2.x CLI, core, android, ios, TypeScript 7).
 
 ---
 
