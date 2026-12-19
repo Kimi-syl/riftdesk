@@ -8,7 +8,7 @@
     release folder (`-UsePublished` -> dist/RiftDesk-Host-win-x64/RiftDesk.Host.exe).
 
     UI mode (default) starts the WinForms host, which shows the rotating 6-digit PIN,
-    LAN URLs and the QR code. Headless mode (`-Headless`) is for QA/automation: it
+    primary LAN URL and the QR code. Headless mode (`-Headless`) is for QA/automation: it
     writes .riftdesk-data/ready.json with the bound URL and PIN and keeps running
     until Ctrl+C. In headless mode this script defaults to the dev PIN 246810 so the
     URL + PIN are known up front; omit `-Pin ''` to get a secure rotating PIN instead.
@@ -175,7 +175,7 @@ if ($Headless) {
         Write-Host ("  PIN        : {0}   (fixed dev PIN - never rotates)" -f $effectivePin) -ForegroundColor Yellow
     }
     else {
-        Write-Host '  PIN        : rotating 6-digit PIN - read it from ready.json or the host log'
+        Write-Host '  PIN        : rotating 6-digit PIN - read it from ready.json (or console when the exe runs without --ready-file)'
     }
     Write-Host ("  Web root   : {0}" -f $WebRoot)
     Write-Host ("  Data dir   : {0}" -f $DataDir)

@@ -107,10 +107,10 @@ try {
     }
 
     $node = Get-Command node -ErrorAction SilentlyContinue
-    if (-not $node) { Fail 'Node.js (node) was not found on PATH. Install Node.js 20+ and retry.' }
+    if (-not $node) { Fail 'Node.js (node) was not found on PATH. Install Node.js 22+ and retry.' }
     $npmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
     if (-not $npmCmd) { $npmCmd = Get-Command npm -ErrorAction SilentlyContinue }
-    if (-not $npmCmd) { Fail 'npm was not found on PATH. Install Node.js 20+ and retry.' }
+    if (-not $npmCmd) { Fail 'npm was not found on PATH. Install Node.js 22+ and retry.' }
     $Npm = $npmCmd.Source
     $dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
     if (-not $dotnetCmd) { Fail 'dotnet was not found on PATH. Install the .NET 8 SDK and retry.' }

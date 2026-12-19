@@ -63,6 +63,7 @@ export function ConnectScreen({ onConnected, initialBase, notice }: ConnectScree
   const [mode, setMode] = useState<PairMode>('pin');
   const [hostInput, setHostInput] = useState('');
   const [pin, setPin] = useState('');
+  const [clientName, setClientName] = useState(() => defaultClientName());
   const [busy, setBusy] = useState<'hello' | 'pair' | 'connect' | 'verify' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(notice ?? null);
@@ -240,6 +241,20 @@ export function ConnectScreen({ onConnected, initialBase, notice }: ConnectScree
     onConnected({ base, token, hostName: hello.hostName });
   }, [base, hello, onConnected, rememberHost, token]);
 
+  const forgetSavedToken = useCallback(() => {
+    try {
+      storage.removeItem(tokenStorageKey(base || window.location.origin));
+    } catch {
+      /* ignore storage failures; clear the in-memory token below regardless */
+    }
+    setToken(null);
+    setMode('pin');
+    setPin('');
+    setError(null);
+    setInfo('This device was forgotten on this browser. Enter the PIN shown on the PC to pair again.');
+    window.setTimeout(() => pinInputRef.current?.focus(), 30);
+  }, [base, storage]);
+
   const submitPin = useCallback(async () => {
     if (!hello || busy || rateLimited) return;
     const wanted = hello.pinLength || 6;
@@ -252,7 +267,8 @@ export function ConnectScreen({ onConnected, initialBase, notice }: ConnectScree
     setError(null);
     setInfo(null);
     try {
-      const result = await pairHost(base, pin, defaultClientName());
+      const requestedName = clientName.trim().slice(0, 64) || defaultClientName();
+      const result = await pairHost(base, pin, requestedName);
       if (!aliveRef.current) return;
       try {
         storage.setItem(tokenStorageKey(base || window.location.origin), result.token);
@@ -281,7 +297,7 @@ export function ConnectScreen({ onConnected, initialBase, notice }: ConnectScree
       }
       setBusy(null);
     }
-  }, [base, busy, hello, onConnected, pin, rateLimited, rememberHost, storage]);
+  }, [base, busy, clientName, hello, onConnected, pin, rateLimited, rememberHost, storage]);
 
   const retryHello = useCallback(async () => {
     setBusy('hello');
@@ -551,15 +567,7 @@ export function ConnectScreen({ onConnected, initialBase, notice }: ConnectScree
                 </div>
               )}
 
-              {pairingOff ? (
-                <div className="banner banner-warn" role="alert">
-                  <AlertTriangle size={16} />
-                  <span>
-                    Pairing is turned off on this host. On the PC, open RiftDesk settings and enable “Allow new
-                    pairings”, then try again.
-                  </span>
-                </div>
-              ) : mode === 'token' && token ? (
+              {mode === 'token' && token ? (
                 <div className="token-block">
                   <div className="token-illustration" aria-hidden="true">
                     <span className="token-badge">
@@ -572,6 +580,12 @@ export function ConnectScreen({ onConnected, initialBase, notice }: ConnectScree
                       ? 'You’re on the host itself — connect straight to the session.'
                       : `Connect to ${hello.hostName} without re-entering a PIN.`}
                   </p>
+                  {pairingOff && (
+                    <div className="banner banner-warn" role="status">
+                      <AlertTriangle size={16} />
+                      <span>New pairings are turned off on this host, but this saved pairing still works.</span>
+                    </div>
+                  )}
                   {error && (
                     <div className="banner banner-error" role="alert">
                       <CircleAlert size={16} />
@@ -597,7 +611,40 @@ export function ConnectScreen({ onConnected, initialBase, notice }: ConnectScree
                     <KeyRound size={16} />
                     Pair again with a PIN
                   </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-block"
+                    data-testid="forget-device"
+                    onClick={forgetSavedToken}
+                  >
+                    <Trash2 size={16} />
+                    Forget this device
+                  </button>
                 </div>
+              ) : pairingOff ? (
+                <>
+                  <div className="banner banner-warn" role="alert">
+                    <AlertTriangle size={16} />
+                    <span>
+                      New pairings are turned off on this host. Saved pairings can still connect when available.
+                    </span>
+                  </div>
+                  {token && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-block"
+                      data-testid="use-saved-pairing"
+                      onClick={() => {
+                        setMode('token');
+                        setError(null);
+                        setPin('');
+                      }}
+                    >
+                      <Lock size={16} />
+                      Use the saved pairing instead
+                    </button>
+                  )}
+                </>
               ) : (
                 <form
                   className="form-stack"
@@ -606,6 +653,21 @@ export function ConnectScreen({ onConnected, initialBase, notice }: ConnectScree
                     void submitPin();
                   }}
                 >
+                  <label className="field" htmlFor="client-name">
+                    <span className="field-label">Device name (optional)</span>
+                    <input
+                      id="client-name"
+                      className="text-input text-input-sm"
+                      type="text"
+                      autoComplete="off"
+                      maxLength={64}
+                      placeholder={defaultClientName()}
+                      value={clientName}
+                      onChange={(ev) => setClientName(ev.target.value)}
+                      disabled={busy === 'pair'}
+                      data-testid="client-name-input"
+                    />
+                  </label>
                   <div className="pin-heading">
                     <h3 className="pin-title">Enter pairing PIN</h3>
                     <p className="card-copy">

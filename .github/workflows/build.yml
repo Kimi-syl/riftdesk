@@ -88,7 +88,7 @@ jobs:
           cache: gradle
       - name: Set up Android SDK
         if: steps.check-secrets.outputs.configured == 'true'
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
       - name: Install Android platform and build tools
         if: steps.check-secrets.outputs.configured == 'true'
         run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0" > /dev/null

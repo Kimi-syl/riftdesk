@@ -47,6 +47,7 @@ export const LAYOUTS_STORAGE_KEY = 'riftdesk.layouts.v1';
 export const LAYOUTS_VERSION = 1 as const;
 
 export const MIN_ITEM_SIZE = 5;
+export const MAX_LAYOUTS = 64;
 export const MAX_ITEMS_PER_LAYOUT = 80;
 export const MAX_KEYS_PER_ITEM = 5;
 export const MAX_LAYOUT_NAME = 48;
@@ -517,7 +518,7 @@ export function validateLayoutStore(raw: unknown): ValidationResult {
     errors.push('layouts: must contain at least one layout.');
     return fail(errors);
   }
-  if (raw.layouts.length > 64) errors.push('layouts: at most 64 layouts.');
+  if (raw.layouts.length > MAX_LAYOUTS) errors.push(`layouts: at most ${MAX_LAYOUTS} layouts.`);
 
   const layouts: Layout[] = [];
   const seenLayoutIds = new Set<string>();
@@ -665,7 +666,8 @@ export class LayoutStore {
     return wanted;
   }
 
-  addLayout(name?: string): Layout {
+  addLayout(name?: string): Layout | null {
+    if (this.data.layouts.length >= MAX_LAYOUTS) return null;
     const layout: Layout = {
       id: makeId('layout'),
       name: this.uniqueLayoutName(name && name.trim() ? name : 'New layout'),
@@ -688,6 +690,7 @@ export class LayoutStore {
   }
 
   duplicateLayout(id: string): Layout | null {
+    if (this.data.layouts.length >= MAX_LAYOUTS) return null;
     const idx = this.data.layouts.findIndex((l) => l.id === id);
     if (idx < 0) return null;
     const source = this.data.layouts[idx];
@@ -813,15 +816,17 @@ export class LayoutStore {
   }
 
   /** Restore the built-in layouts (replacing any edited copies), keeping user layouts. */
-  resetBuiltins(): void {
+  resetBuiltins(): boolean {
     const builtins = createBuiltinLayouts();
     const builtinIds = new Set(builtins.map((l) => l.id));
     const userLayouts = this.data.layouts.filter((l) => !builtinIds.has(l.id));
+    if (builtins.length + userLayouts.length > MAX_LAYOUTS) return false;
     const layouts = [...builtins, ...userLayouts];
     const activeLayoutId = layouts.some((l) => l.id === this.data.activeLayoutId)
       ? this.data.activeLayoutId
       : layouts[0].id;
     this.commit({ ...this.data, layouts, activeLayoutId });
+    return true;
   }
 
   /* --------------------------- import/export ------------------------- */

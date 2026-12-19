@@ -1,7 +1,9 @@
 using System.Drawing;
+using System.Net;
 using RiftDesk.Core.Capture;
 using RiftDesk.Core.Input;
 using RiftDesk.Core.Protocol;
+using RiftDesk.Core.Server;
 using Xunit;
 
 namespace RiftDesk.Tests;
@@ -128,6 +130,55 @@ public class ProtocolAndCaptureTests
     {
         Assert.Equal((0, 0), InputCoordinates.MapToAbsolute(0.5, 0.5, new Rectangle(0, 0, 0, 0), new Rectangle(0, 0, 100, 100)));
         Assert.Equal((0, 0), InputCoordinates.MapToAbsolute(0.5, 0.5, new Rectangle(0, 0, 1, 1), new Rectangle(0, 0, 1, 1)));
+    }
+
+    [Fact]
+    public void Wildcard_bind_advertises_loopback_and_only_usable_lan_addresses()
+    {
+        var urls = ServerUrlBuilder.Build(
+            "http", 47800, IPAddress.Any,
+            new[] { "192.168.1.20", "169.254.10.20", "127.0.0.1", "10.0.0.5", "192.168.1.20", "not-an-ip" });
+
+        Assert.Equal("http://127.0.0.1:47800", urls.LocalUrl);
+        Assert.Equal("http://127.0.0.1:47800", urls.LoopbackUrl);
+        Assert.Equal("http://192.168.1.20:47800", urls.PrimaryUrl);
+        Assert.Equal(new[] { "http://192.168.1.20:47800", "http://10.0.0.5:47800" }, urls.LanUrls);
+        Assert.Equal(new[] { "http://127.0.0.1:47800", "http://192.168.1.20:47800", "http://10.0.0.5:47800" }, urls.Urls);
+    }
+
+    [Fact]
+    public void Specific_lan_bind_advertises_only_that_endpoint()
+    {
+        var urls = ServerUrlBuilder.Build(
+            "https", 47801, IPAddress.Parse("192.168.1.50"),
+            new[] { "10.0.0.5", "192.168.1.20" });
+
+        Assert.Equal("https://192.168.1.50:47801", urls.LocalUrl);
+        Assert.Equal(string.Empty, urls.LoopbackUrl);
+        Assert.Equal("https://192.168.1.50:47801", urls.PrimaryUrl);
+        Assert.Equal(new[] { "https://192.168.1.50:47801" }, urls.LanUrls);
+        Assert.Equal(new[] { "https://192.168.1.50:47801" }, urls.Urls);
+    }
+
+    [Fact]
+    public void Loopback_and_ipv6_binds_are_formatted_as_reachable_urls()
+    {
+        var v4Loopback = ServerUrlBuilder.Build("http", 47800, IPAddress.Parse("127.0.0.2"));
+        Assert.Equal("http://127.0.0.2:47800", v4Loopback.LocalUrl);
+        Assert.Equal("http://127.0.0.2:47800", v4Loopback.LoopbackUrl);
+        Assert.Empty(v4Loopback.LanUrls);
+
+        var v6Specific = ServerUrlBuilder.Build("http", 47800, IPAddress.Parse("fd00::5"));
+        Assert.Equal("http://[fd00::5]:47800", v6Specific.LocalUrl);
+        Assert.Equal(string.Empty, v6Specific.LoopbackUrl);
+        Assert.Equal(new[] { "http://[fd00::5]:47800" }, v6Specific.LanUrls);
+
+        var v6Any = ServerUrlBuilder.Build(
+            "https", 47800, IPAddress.IPv6Any,
+            new[] { "fd00::20", "fe80::1", "::1", "192.168.1.20" });
+        Assert.Equal("https://[::1]:47800", v6Any.LocalUrl);
+        Assert.Equal("https://[fd00::20]:47800", v6Any.PrimaryUrl);
+        Assert.Equal(new[] { "https://[fd00::20]:47800" }, v6Any.LanUrls);
     }
 
     [Fact]

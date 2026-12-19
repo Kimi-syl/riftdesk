@@ -42,6 +42,7 @@ import {
   MAX_ITEMS_PER_LAYOUT,
   MAX_KEYS_PER_ITEM,
   MAX_LABEL_LENGTH,
+  MAX_LAYOUTS,
   MIN_FONT_SIZE,
   MIN_OPACITY,
   OVERLAY_COLORS,
@@ -227,6 +228,10 @@ export function LayoutEditor({ onClose, onToast, fontScale }: LayoutEditorProps)
 
   const handleNewLayout = () => {
     const created = store.addLayout();
+    if (!created) {
+      onToast(`Layout limit reached (${MAX_LAYOUTS} layouts max). Delete one first.`, 'warn');
+      return;
+    }
     setSelectedId(null);
     setNameDraft(created.name);
     setConfirming(null);
@@ -241,6 +246,8 @@ export function LayoutEditor({ onClose, onToast, fontScale }: LayoutEditorProps)
       setNameDraft(copy.name);
       setConfirming(null);
       onToast(`Duplicated as “${copy.name}”.`, 'info');
+    } else {
+      onToast(`Layout limit reached (${MAX_LAYOUTS} layouts max). Delete one first.`, 'warn');
     }
   };
 
@@ -264,7 +271,11 @@ export function LayoutEditor({ onClose, onToast, fontScale }: LayoutEditorProps)
       setConfirming('reset-builtins');
       return;
     }
-    store.resetBuiltins();
+    if (!store.resetBuiltins()) {
+      setConfirming(null);
+      onToast(`Not enough layout space to restore built-ins (${MAX_LAYOUTS} layouts max). Delete a layout first.`, 'warn');
+      return;
+    }
     setConfirming(null);
     setImportErrors(null);
     onToast('Built-in layouts restored. Your own layouts were kept.', 'ok');

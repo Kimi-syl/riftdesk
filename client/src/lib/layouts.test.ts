@@ -6,6 +6,7 @@ import {
   LayoutStore,
   MAX_KEYS_PER_ITEM,
   MAX_LABEL_LENGTH,
+  MAX_LAYOUTS,
   MAX_OPACITY,
   MIN_OPACITY,
   clampFontSize,
@@ -294,10 +295,10 @@ describe('LayoutStore persistence', () => {
 describe('LayoutStore layout operations', () => {
   it('adds, renames, duplicates and deletes layouts', () => {
     const { store } = freshStore();
-    const created = store.addLayout('Racing');
+    const created = store.addLayout('Racing')!;
     expect(created.name).toBe('Racing');
     expect(store.activeLayout.id).toBe(created.id);
-    expect(store.addLayout('Racing').name).toBe('Racing 2');
+    expect(store.addLayout('Racing')!.name).toBe('Racing 2');
 
     expect(store.renameLayout(created.id, '  Rally  ')).toBe(true);
     expect(store.getLayout(created.id)?.name).toBe('Rally');
@@ -324,6 +325,33 @@ describe('LayoutStore layout operations', () => {
     expect(store.layouts).toHaveLength(1);
   });
 
+  it('caps layouts at MAX_LAYOUTS so saved data always reloads', () => {
+    const { store, storage } = freshStore();
+    while (store.layouts.length < MAX_LAYOUTS) {
+      expect(store.addLayout()).not.toBeNull();
+    }
+    expect(store.layouts).toHaveLength(MAX_LAYOUTS);
+    expect(store.addLayout()).toBeNull();
+    expect(store.duplicateLayout(store.activeLayout.id)).toBeNull();
+    expect(store.layouts).toHaveLength(MAX_LAYOUTS);
+
+    const saved = storage.getItem(LAYOUTS_STORAGE_KEY);
+    expect(saved).not.toBeNull();
+    expect(validateLayoutStore(JSON.parse(saved!)).ok).toBe(true);
+    expect(new LayoutStore(storage).layouts).toHaveLength(MAX_LAYOUTS);
+  });
+
+  it('refuses to reset built-ins when that would exceed the layout cap', () => {
+    const { store } = freshStore();
+    store.deleteLayout(BUILTIN_WASD_ID);
+    store.deleteLayout(BUILTIN_FPS_ID);
+    while (store.layouts.length < MAX_LAYOUTS) {
+      expect(store.addLayout()).not.toBeNull();
+    }
+    expect(store.resetBuiltins()).toBe(false);
+    expect(store.layouts).toHaveLength(MAX_LAYOUTS);
+  });
+
   it('picks a sensible neighbour as active layout when deleting the active one', () => {
     const { store } = freshStore();
     store.setActiveLayout(BUILTIN_FPS_ID);
@@ -342,7 +370,7 @@ describe('LayoutStore layout operations', () => {
 
   it('resetBuiltins restores built-ins while keeping user layouts', () => {
     const { store } = freshStore();
-    const user = store.addLayout('Mine');
+    const user = store.addLayout('Mine')!;
     store.renameLayout(BUILTIN_FPS_ID, 'Hacked');
     store.updateItem(BUILTIN_FPS_ID, 'fps-w', { keys: ['KeyZ'], label: 'Z' });
     store.resetBuiltins();
@@ -420,7 +448,7 @@ describe('LayoutStore item operations', () => {
 
   it('respects the max item count', () => {
     const { store } = freshStore();
-    const layout = store.addLayout('Many');
+    const layout = store.addLayout('Many')!;
     for (let i = 0; i < 80; i++) {
       expect(store.addItem(layout.id, createLookItem())).not.toBeNull();
     }

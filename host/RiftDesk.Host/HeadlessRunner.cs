@@ -131,10 +131,18 @@ internal static class HeadlessRunner
             }
         }
 
+        void LogConsolePinIfNeeded()
+        {
+            if (readyPath != null) return;
+            log.ConsoleOnly("Pairing PIN: " + server.Pairing.CurrentPin + (server.Pairing.IsFixedPin ? " (fixed)" : ""));
+        }
+
         WriteReadyFile();
 
-        log.Line($"RiftDesk host {RiftDeskOptions.ProductVersion} listening on {server.LoopbackUrl}" +
-                 (server.LanUrls.Count > 0 ? " (LAN: " + string.Join(", ", server.LanUrls) + ")" : " (loopback only)"));
+        var extraLanUrls = server.LanUrls.Where(u => !string.Equals(u, server.LocalUrl, StringComparison.Ordinal)).ToList();
+        log.Line($"RiftDesk host {RiftDeskOptions.ProductVersion} listening on {server.LocalUrl}" +
+                 (extraLanUrls.Count > 0 ? " (LAN: " + string.Join(", ", extraLanUrls) + ")" :
+                  server.LanUrls.Count > 0 ? " (bound interface only)" : " (loopback only)"));
         log.Line($"web root: {server.WebRootPath} ({(server.WebRootAvailable ? "index.html found" : "MISSING - serving a setup page instead of the web client")})");
         log.Line($"data dir: {options.DataDirectory}");
         log.Line($"stream: {options.Fps} fps, JPEG quality {options.JpegQuality}, display {options.DisplayIndex} ({server.Screen.DisplaySize.Width}x{server.Screen.DisplaySize.Height})");
@@ -146,17 +154,23 @@ internal static class HeadlessRunner
         }
         else
         {
-            log.ConsoleOnly("Pairing PIN: " + server.Pairing.CurrentPin + (server.Pairing.IsFixedPin ? " (fixed)" : ""));
+            LogConsolePinIfNeeded();
             log.Line("pairing PIN shown on console only (use --ready-file for automation)");
         }
         log.Line("stdin commands: pause | resume | release | disconnect-all | newpin | status | quit");
 
         // Keep the ready file in sync with the PIN (rotations on expiry / success / newpin).
+        // Without a ready file, the rotating PIN must still be visible to the operator on the console.
+        var pairingLogGate = new object();
         void OnPairingChanged()
         {
-            WriteReadyFile();
-            if (server.Pairing.IsFixedPin) return;
-            log.Line($"pairing state changed: {server.Pairing.DeviceCount} paired device(s), PIN rotated (expires in {Math.Max(0, (int)server.Pairing.PinRemaining.TotalSeconds)} s)");
+            lock (pairingLogGate)
+            {
+                WriteReadyFile();
+                if (server.Pairing.IsFixedPin) return;
+                LogConsolePinIfNeeded();
+                log.Line($"pairing state changed: {server.Pairing.DeviceCount} paired device(s), PIN rotated (expires in {Math.Max(0, (int)server.Pairing.PinRemaining.TotalSeconds)} s)");
+            }
         }
         server.PairingChanged += OnPairingChanged;
         server.ClientsChanged += () => log.Line($"clients: {server.Clients.Count} connected");
@@ -248,14 +262,14 @@ internal static class HeadlessRunner
             case "newpin":
                 {
                     var pin = server.Pairing.RotatePin();
-                    log.Line(server.Pairing.IsFixedPin ? "newpin: fixed PIN (--pin) does not rotate" : "newpin: PIN rotated (see ready file)");
+                    log.Line(server.Pairing.IsFixedPin ? "newpin: fixed PIN (--pin) does not rotate" : "newpin: PIN rotated");
                     _ = pin;
                     return false;
                 }
             case "status":
                 log.Line($"status: clients={server.Clients.Count} input={(server.InputEnabled ? "enabled" : "paused")} " +
                          $"pin={(server.Pairing.IsFixedPin ? "fixed" : "rotating, expires in " + Math.Max(0, (int)server.Pairing.PinRemaining.TotalSeconds) + " s")} " +
-                         $"paired={server.Pairing.DeviceCount} frames={server.FramesCaptured} url={server.LoopbackUrl}");
+                         $"paired={server.Pairing.DeviceCount} frames={server.FramesCaptured} url={server.LocalUrl}");
                 return false;
             case "quit":
             case "exit":
@@ -288,7 +302,8 @@ internal static class HeadlessRunner
         var display = server.Screen.DisplaySize;
         var payload = new Dictionary<string, object?>
         {
-            ["url"] = server.LoopbackUrl,
+            ["url"] = server.LocalUrl,
+            ["primaryUrl"] = server.PrimaryUrl,
             ["pin"] = pin,
             ["hostName"] = options.HostName,
             ["version"] = RiftDeskOptions.ProductVersion,

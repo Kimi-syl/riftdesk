@@ -99,7 +99,7 @@ WinForms UI (dark, polished, ~520?700, DPI-aware, fixed or resizable):
 
 - Brand header "RiftDesk" + subtitle "Remote play for your PC".
 - Status card: "Waiting for a device" / "1 device connected", list of connected clients (name + short address + connected duration), Disconnect all.
-- Connection card: LAN URLs (click-to-copy or a Copy button), big 6-digit PIN with countdown/expiry hint, "New PIN" button, QR code of the primary URL (optional but desired; `QRCoder` NuGet is acceptable).
+- Connection card: primary LAN URL with a Copy button, big 6-digit PIN with countdown/expiry hint, "New PIN" button, QR code of the primary URL (optional but desired; `QRCoder` NuGet is acceptable).
 - Controls: toggle "Allow remote keyboard & mouse" (default ON; turning off releases all input and notifies clients), FPS/quality controls if cheap (restarting streamer is fine), display selector (optional), "Open web client" button, Quit. Closing the window stops the host and releases input (or minimizes to tray; keep it simple: closing exits).
 - Start server in the background; show clear errors if the port is in use / webroot missing. Single instance is not required.
 - No console window in UI mode. If using `OutputType=WinExe`, headless/QA must still work via `--ready-file` (stdout optional). `dotnet run` in headless can print via attached console; not required for QA.
@@ -147,7 +147,7 @@ Midnight-glass gaming console, not a generic admin dashboard:
 
 **Boot / Connect**
 
-- On load, probe `GET /api/hello` on the current origin. If it is a RiftDesk host, run in same-origin mode: show "Connect to this PC", host name, PIN input, Connect button; auto-connect if a stored token exists (validate via `/api/status` or WS). If `/api/hello` is not RiftDesk (e.g. Capacitor bundle), show the remote-host form: address (default `http://192.168.1.20:47800` placeholder; normalize `host` -> `http://host:47800`, keep explicit scheme/port), PIN, client name (optional), recent hosts.
+- On load, probe `GET /api/hello` on the current origin. If it is a RiftDesk host, run in same-origin mode: show "Connect to this PC", host name, and the PIN form; when a stored token exists, validate it via `/api/status` and present the paired-device card with a one-click Connect action (and Forget this device). If `/api/hello` is not RiftDesk (e.g. Capacitor bundle), show the remote-host form: address (default `http://192.168.1.20:47800` placeholder; normalize `host` -> `http://host:47800`, keep explicit scheme/port), PIN, client name (optional), recent hosts.
 - Pair via `POST /api/pair`, store token under `riftdesk.token.<origin>`, open WS. Friendly errors: wrong PIN (401), rate limited with countdown (429), host unreachable, invalid address. "Forget this device" clears the stored token for the host.
 - The PIN is never logged/stored. Do not use `alert()`/`prompt()`; use inline errors and custom modals/toasts.
 - Connect screen should be attractive and responsive (desktop split layout, single column on phones) and mention that the PIN is shown on the PC.

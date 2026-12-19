@@ -80,7 +80,7 @@ internal sealed class MainForm : Form
         {
             var s = _server;
             if (s == null) return string.Empty;
-            return s.LanUrls.Count > 0 ? s.LanUrls[0] : s.LoopbackUrl;
+            return s.PrimaryUrl;
         }
     }
 

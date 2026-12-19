@@ -174,7 +174,7 @@ function errorFromResponse(
   if (status === 503 || hostCode === 'pairing_disabled') {
     return new ApiError(
       'pairing_disabled',
-      'Pairing is turned off on this host. Enable "Allow new pairings" in RiftDesk on the PC, then try again.',
+      'New pairings are turned off on this host. Use an already paired device or turn pairing back on on the PC.',
       { status },
     );
   }
@@ -210,12 +210,17 @@ export async function fetchHello(base: string, opts: RequestOptions = {}): Promi
   if (body.service !== 'riftdesk') {
     throw new ApiError('bad_response', 'That address answered, but it is not a RiftDesk host.');
   }
+  const reportedPinLength = typeof body.pinLength === 'number' ? body.pinLength : NaN;
+  const pinLength =
+    Number.isInteger(reportedPinLength) && reportedPinLength >= 1 && reportedPinLength <= 12
+      ? reportedPinLength
+      : 6;
   return {
     service: 'riftdesk',
     version: typeof body.version === 'string' ? body.version : '',
     hostName: typeof body.hostName === 'string' && body.hostName ? body.hostName : 'RiftDesk host',
     pairing: body.pairing !== false,
-    pinLength: typeof body.pinLength === 'number' && body.pinLength > 0 ? body.pinLength : 6,
+    pinLength,
   };
 }
 

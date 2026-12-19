@@ -30,7 +30,7 @@ How to get RiftDesk running on your gaming PC, reach it from a phone or second P
 | Gaming PC (host) | Windows 10/11 x64. Nothing else for the release build - `RiftDesk.Host.exe` is a self-contained single-file exe (no .NET install needed). |
 | Phone / tablet / second PC (client) | A current browser: Chrome, Edge, Safari 16+, Firefox. Same LAN as the PC (or the same Tailscale tailnet). |
 | Native app (optional) | Android device + APK, or iPhone/iPad + IPA. Build steps in [docs/MOBILE.md](MOBILE.md). |
-| Building from source | Node.js 20+, .NET 8 SDK, PowerShell 5.1+ (Windows PowerShell or PowerShell 7). |
+| Building from source | Node.js 22+, .NET 8 SDK, PowerShell 5.1+ (Windows PowerShell or PowerShell 7). |
 
 Release artifacts (produced by `scripts/build.ps1`):
 
@@ -110,7 +110,7 @@ Notes:
 .\RiftDesk.Host.exe
 ```
 
-WinForms host window (~520x700, dark): brand header, status card with connected clients and **Disconnect all**, connection card with LAN URLs + PIN + countdown + **New PIN** + QR code, **Allow remote keyboard & mouse** toggle (default ON; turning it off releases all held input and notifies clients), **Open web client**, and **Quit**. Closing the window stops the host and releases all input. There is no tray icon and no console window.
+WinForms host window (~520x700, dark): brand header, status card with connected clients and **Disconnect all**, connection card with the primary LAN URL + PIN + countdown + **New PIN** + QR code, **Allow remote keyboard & mouse** toggle (default ON; turning it off releases all held input and notifies clients), **Open web client**, and **Quit**. Closing the window stops the host and releases all input. There is no tray icon and no console window.
 
 ### Headless mode (QA / automation)
 
@@ -121,8 +121,8 @@ WinForms host window (~520x700, dark): brand header, status card with connected 
 
 - Keeps running until Ctrl+C / terminated. No window.
 - `--ready-file` is written atomically once listening: `{"url":"http://...","pin":"..."}`. QA reads the URL and PIN from it; console output is not required.
-- `--pin` is a **fixed dev/QA PIN** that never rotates or expires. Omit it for a secure rotating PIN (then read the PIN from the ready file or host log).
-- Omit `--webroot` to run API-only; the host starts anyway and serves a clear "web client missing" message at `/` instead of crashing.
+- `--pin` is a **fixed dev/QA PIN** that never rotates or expires. Omit it for a secure rotating PIN: with `--ready-file`, read it from that file; without one, the host prints the PIN and each rotated PIN to the console only (PINs are never written to the log file).
+- Omit `--webroot` to use the bundled `wwwroot` next to the published exe (or repo client discovery in a source tree); if no client build is found, the host starts anyway and serves a clear "web client missing" message at `/` instead of crashing.
 
 ### All CLI flags
 
@@ -147,7 +147,7 @@ The published exe finds its client in `wwwroot\` next to itself when `--webroot`
 
 ### Background / auto-start (optional, manual)
 
-There is no Windows service or tray mode in 0.1.0. If you want the host up without a window, create a **Task Scheduler** task that runs `RiftDesk.Host.exe --headless --port 47800 --webroot C:\RiftDesk\wwwroot --data-dir C:\RiftDesk\data` at logon (in your user session). Note that headless mode has no UI to show or rotate the PIN - set a fixed `--pin` only for a trusted LAN, or read the rotating PIN from the ready file / log. The WinForms UI is the recommended way to run RiftDesk on a PC you actually use.
+There is no Windows service or tray mode in 0.1.0. If you want the host up without a window, create a **Task Scheduler** task that runs `RiftDesk.Host.exe --headless --port 47800 --webroot C:\RiftDesk\wwwroot --data-dir C:\RiftDesk\data --ready-file C:\RiftDesk\data\ready.json` at logon (in your user session). Note that headless mode has no UI to show or rotate the PIN - set a fixed `--pin` only for a trusted LAN, or read the rotating PIN from the ready file (or the console when no ready file is used). The WinForms UI is the recommended way to run RiftDesk on a PC you actually use.
 
 ---
 
@@ -318,7 +318,7 @@ Operational tips:
 | --- | --- |
 | Host program + web client | The extracted folder (`RiftDesk.Host.exe`, `wwwroot\`, `README.md`) |
 | Paired-device state | `%LOCALAPPDATA%\RiftDesk\state.json` by default, or `<data-dir>\state.json` when `--data-dir` is used |
-| Logs | Only if `--log-file` is passed (or the host's default log path in the data dir) |
+| Logs | Only if `--log-file` is passed |
 | Client tokens, layouts, settings | Browser `localStorage` on each client device (cleared by "Forget this device" / clearing site data / uninstalling the app) |
 
 **Update:** stop the host, replace the extracted folder with the new `RiftDesk-Host-win-x64` contents (keep your own data folder if you used a custom `--data-dir`). Paired devices keep working because tokens live in the data dir, not the app folder - unless the release notes say the state format changed. Restart the host.

@@ -122,10 +122,16 @@ public sealed class RiftDeskServer : IAsyncDisposable
     public string WebRootPath => _webRoot;
     public bool WebRootAvailable => Directory.Exists(_webRoot) && File.Exists(Path.Combine(_webRoot, "index.html"));
 
-    /// <summary>All client-facing URLs: loopback first, then LAN addresses (when bound to a wildcard/specific non-loopback IP).</summary>
+    /// <summary>All client-facing URLs, with the host-local URL first.</summary>
     public IReadOnlyList<string> Urls { get; private set; } = Array.Empty<string>();
+    /// <summary>Addresses other devices can use (the bound LAN IP, or all usable LAN addresses for a wildcard bind).</summary>
     public IReadOnlyList<string> LanUrls { get; private set; } = Array.Empty<string>();
+    /// <summary>The URL the host itself should use (bound IP for a specific non-loopback bind, otherwise loopback).</summary>
+    public string LocalUrl { get; private set; } = string.Empty;
+    /// <summary>Loopback URL when Kestrel is reachable over loopback; empty for a specific non-loopback bind.</summary>
     public string LoopbackUrl { get; private set; } = string.Empty;
+    /// <summary>Best URL to show other devices: first usable LAN URL, falling back to <see cref="LocalUrl"/>.</summary>
+    public string PrimaryUrl { get; private set; } = string.Empty;
     public int Port { get; private set; }
     public string Scheme { get; private set; } = "http";
 
@@ -270,22 +276,18 @@ public sealed class RiftDeskServer : IAsyncDisposable
         }
         Port = port;
         Scheme = _options.TlsCertPath != null ? "https" : "http";
-        LoopbackUrl = $"{Scheme}://127.0.0.1:{port}";
-        var urls = new List<string> { LoopbackUrl };
-        var lan = new List<string>();
-        bool wildcard = _bindAddress.Equals(IPAddress.Any) || _bindAddress.Equals(IPAddress.IPv6Any);
-        if (wildcard || !IPAddress.IsLoopback(_bindAddress))
-        {
-            foreach (var ip in GetLanAddresses())
-            {
-                var url = $"{Scheme}://{ip}:{port}";
-                if (urls.Contains(url, StringComparer.Ordinal)) continue;
-                urls.Add(url);
-                lan.Add(url);
-            }
-        }
-        Urls = urls;
-        LanUrls = lan;
+        IEnumerable<string> lanCandidates = Array.Empty<string>();
+        if (_bindAddress.Equals(IPAddress.Any))
+            lanCandidates = GetLanAddresses(AddressFamily.InterNetwork);
+        else if (_bindAddress.Equals(IPAddress.IPv6Any))
+            lanCandidates = GetLanAddresses(AddressFamily.InterNetworkV6);
+
+        var advertised = ServerUrlBuilder.Build(Scheme, port, _bindAddress, lanCandidates);
+        LocalUrl = advertised.LocalUrl;
+        LoopbackUrl = advertised.LoopbackUrl;
+        PrimaryUrl = advertised.PrimaryUrl;
+        Urls = advertised.Urls;
+        LanUrls = advertised.LanUrls;
 
         _pumpTask = Task.Run(() => PumpLoopAsync(_cts.Token));
         _watchdogTask = Task.Run(() => WatchdogLoopAsync(_cts.Token));
@@ -1269,25 +1271,48 @@ public sealed class RiftDeskServer : IAsyncDisposable
     public string? LastError => Volatile.Read(ref _lastErrorText);
     public long ErrorCount => Interlocked.Read(ref _errorCount);
 
-    private static IEnumerable<string> GetLanAddresses()
+    private static IEnumerable<string> GetLanAddresses(AddressFamily family)
     {
-        var result = new List<string>();
-        try
+        var candidates = new List<(string Address, int Priority)>();
+        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
         {
-            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            try
             {
                 if (nic.OperationalStatus != OperationalStatus.Up) continue;
                 if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
-                foreach (var unicast in nic.GetIPProperties().UnicastAddresses)
+
+                var properties = nic.GetIPProperties();
+                bool hasGateway = properties.GatewayAddresses.Any(g =>
+                    g.Address.AddressFamily == family
+                    && !g.Address.Equals(IPAddress.Any)
+                    && !g.Address.Equals(IPAddress.IPv6Any));
+                int priority = nic.NetworkInterfaceType switch
                 {
-                    if (unicast.Address.AddressFamily != AddressFamily.InterNetwork) continue;
-                    var ip = unicast.Address.ToString();
-                    if (!result.Contains(ip, StringComparer.Ordinal)) result.Add(ip);
+                    NetworkInterfaceType.Wireless80211 => 0,
+                    NetworkInterfaceType.Ethernet or NetworkInterfaceType.GigabitEthernet or NetworkInterfaceType.FastEthernetT or NetworkInterfaceType.FastEthernetFx => 1,
+                    _ => 3,
+                };
+                if (!hasGateway) priority += 2; // virtual switches / adapters without a default route come later
+
+                foreach (var unicast in properties.UnicastAddresses)
+                {
+                    var address = unicast.Address;
+                    if (address.AddressFamily != family) continue;
+                    if (!ServerUrlBuilder.IsUsableLanAddress(address)) continue;
+                    candidates.Add((address.ToString(), priority));
                 }
             }
+            catch
+            {
+                // Enumeration is best effort: one broken/virtual adapter must not hide the others.
+            }
         }
-        catch { /* enumeration is best effort */ }
-        return result;
+        return candidates
+            .OrderBy(c => c.Priority)
+            .ThenBy(c => c.Address, StringComparer.OrdinalIgnoreCase)
+            .Select(c => c.Address)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     // ------------------------------------------------------------------ connection state

@@ -33,7 +33,7 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 
 | Area | Feature | Status |
 | --- | --- | --- |
-| Host | WinForms host UI: PIN with countdown, New PIN, LAN URLs, QR code, connected clients, input toggle, disconnect all, open web client | [x] |
+| Host | WinForms host UI: PIN with countdown, New PIN, primary LAN URL, QR code, connected clients, input toggle, disconnect all, open web client | [x] |
 | Host | Headless mode for QA/automation (`--headless`, `--ready-file`, fixed `--pin`) | [x] |
 | Host | Live screen streaming: GDI capture -> JPEG frames over WebSocket, flow-controlled with acks (12 fps / quality 60 defaults) | [x] |
 | Host | Real keyboard input: W3C key codes -> scan codes via `SendInput`, multi-source refcount, combos, multi-touch holds | [x] |
@@ -86,7 +86,7 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 ### Requirements
 
 - **To run the release build:** Windows 10/11 x64. Nothing else - the host is a self-contained single-file exe.
-- **To build from source:** Node.js 20+ (npm), .NET 8 SDK, PowerShell (Windows PowerShell 5.1+ or PowerShell 7). Optional: Android Studio for Android, macOS + Xcode for iOS.
+- **To build from source:** Node.js 22+ (npm), .NET 8 SDK, PowerShell (Windows PowerShell 5.1+ or PowerShell 7). Optional: Android Studio for Android, macOS + Xcode for iOS.
 - **To connect:** a phone/tablet/second PC on the **same network** with a current browser (Chrome, Edge, Safari 16+, Firefox).
 
 ### 1. Start the host on your gaming PC
@@ -95,7 +95,7 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 
 1. Download / build `dist/RiftDesk-Host-win-x64.zip` and extract it somewhere permanent.
 2. Run `RiftDesk.Host.exe`. Windows Defender Firewall will ask for network access - allow it on **Private networks** (see [docs/DEPLOY.md](docs/DEPLOY.md#windows-firewall)).
-3. The host window shows the LAN URL(s), a big **6-digit PIN** with a countdown, and a QR code.
+3. The host window shows the primary LAN URL, a big **6-digit PIN** with a countdown, and a QR code.
 
 **Option B - from source (developers):**
 
@@ -134,7 +134,7 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 
 ### Connect screen
 
-- **Same-origin mode** (web client served by the host): shows "Connect to this PC", the host name, the PIN field, and auto-connects when a stored token is still valid.
+- **Same-origin mode** (web client served by the host): shows "Connect to this PC", the host name, and either the PIN field or a one-click **Connect** card when a stored token is still valid.
 - **Remote-host mode** (Capacitor app, or a web client hosted elsewhere): enter the host address, e.g. `192.168.1.20` (normalized to `http://192.168.1.20:47800`) or the full `http://host:47800` / `https://host:port`; then the PIN and an optional client name. Recent hosts are remembered.
 - Errors are shown inline: wrong/expired PIN, rate-limited (with countdown), host unreachable, invalid address. The PIN is never logged or stored.
 
@@ -221,7 +221,7 @@ The full threat model and operator guidance live in [docs/SECURITY.md](docs/SECU
 
 ## Development setup
 
-Prerequisites: **Node.js 20+**, **.NET 8 SDK**, **PowerShell 5.1+** (the built-in Windows PowerShell is enough; PowerShell 7 works too). Windows 10/11 for the host (it uses Win32 capture/input APIs).
+Prerequisites: **Node.js 22+**, **.NET 8 SDK**, **PowerShell 5.1+** (the built-in Windows PowerShell is enough; PowerShell 7 works too). Windows 10/11 for the host (it uses Win32 capture/input APIs).
 
 ```powershell
 # from the repository root

@@ -267,5 +267,5 @@ Layout JSON is versioned and validated on import. Coordinates are percentages of
 - Pairing proves the user can see the host screen (6-digit PIN shown only on the host UI).
 - Possession of a pairing token grants screen view and (unless the host operator has disabled remote input) full keyboard/mouse control. Treat tokens like passwords.
 - LAN HTTP/WS is unencrypted by default for zero-configuration use. For untrusted networks use `--tls-cert` (PFX) on the host, or put the host behind a trusted TLS reverse proxy / Tailscale Serve. See `docs/SECURITY.md`.
-- The host UI shows connected clients, lets the operator pause remote input, regenerate the PIN, and revoke paired devices.
+- The host UI shows connected clients, lets the operator pause remote input, regenerate the PIN, and disconnect active clients. Revoking all stored tokens is done by closing the host and deleting `state.json` (see `docs/DEPLOY.md`).
 - The host never creates or uses a virtual Xbox/gamepad device.
