@@ -19,7 +19,7 @@ jobs:
     name: Windows host + web client
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -68,7 +68,7 @@ jobs:
             echo "configured=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Skipping Android signed release APK build because signing secrets are not configured."
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.check-secrets.outputs.configured == 'true'
       - name: Set up Node.js
         if: steps.check-secrets.outputs.configured == 'true'
@@ -149,7 +149,7 @@ jobs:
     name: iOS unsigned device build
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
