@@ -145,10 +145,81 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  ios-build:
+    name: iOS unsigned device build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            client/package-lock.json
+            mobile/package-lock.json
+      - name: Install client dependencies
+        working-directory: client
+        run: npm ci --no-audit --no-fund
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm ci --no-audit --no-fund
+      - name: Ensure CocoaPods
+        run: |
+          set -euo pipefail
+          if ! command -v pod >/dev/null 2>&1; then
+            brew install cocoapods
+          fi
+          pod --version
+      - name: Build client and sync Capacitor iOS project
+        working-directory: mobile
+        run: npm run sync:ios
+      - name: Build unsigned iOS device app
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild \
+            -workspace mobile/ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/riftdesk-ios-derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+      - name: Package unsigned IPA and verify contents
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/riftdesk-ios-derived/Build/Products/Release-iphoneos/App.app"
+          test -d "$APP"
+          rm -rf "$RUNNER_TEMP/riftdesk-ipa-staging"
+          mkdir -p "$RUNNER_TEMP/riftdesk-ipa-staging/Payload" artifacts
+          ditto "$APP" "$RUNNER_TEMP/riftdesk-ipa-staging/Payload/App.app"
+          (
+            cd "$RUNNER_TEMP/riftdesk-ipa-staging"
+            zip -qry "$GITHUB_WORKSPACE/artifacts/RiftDesk-iOS-unsigned.ipa" Payload
+          )
+          test -f artifacts/RiftDesk-iOS-unsigned.ipa
+          file "$APP/App"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          unzip -l artifacts/RiftDesk-iOS-unsigned.ipa | head -n 20
+          shasum -a 256 artifacts/RiftDesk-iOS-unsigned.ipa | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload unsigned iOS IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: RiftDesk-iOS-unsigned-ipa
+          path: artifacts/RiftDesk-iOS-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+
   publish-release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows-host, android-apk]
+    needs: [windows-host, android-apk, ios-build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -158,7 +229,7 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
-      - name: Create release with APK and host zip
+      - name: Create release with host zip, Android APK and unsigned iOS IPA
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

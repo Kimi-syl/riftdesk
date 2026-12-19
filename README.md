@@ -51,7 +51,7 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 | Web client | Settings: sensitivity (0.2-5.0), overlay opacity, tap-canvas behaviour, **Release all keys** panic button | [x] |
 | Web client | PWA: manifest, icons, offline app-shell service worker (never caches `/api` or `/ws`), standalone, safe areas, fullscreen | [x] |
 | Web client | Capacitor-aware: absolute host URLs, token per host origin, works from the native bundle origin | [x] |
-| Mobile shells | Capacitor 7 Android + iOS projects (`com.riftdesk.app`, webDir `../client/dist`), cleartext/ATS for LAN HTTP, dark background, both orientations | [x] generated projects; native APK/IPA builds need Android SDK / Xcode |
+| Mobile shells | Capacitor 7 Android + iOS projects (`com.riftdesk.app`, webDir `../client/dist`), cleartext/ATS for LAN HTTP, dark background, both orientations | [x] signed Android APK + unsigned iOS IPA built in GitHub Actions; installing on iPhone requires Apple signing |
 | Tooling | `scripts/build.ps1` one-command release build (client + tests + self-contained single-file host + zip) | [x] |
 | Tooling | `scripts/run-host.ps1`, `scripts/dev.ps1` | [x] |
 | Not in 0.1.0 | Audio streaming, clipboard sync, file transfer, gamepad emulation, cloud relay, view-only role, per-device revoke UI, auto-update | [ ] |
@@ -333,9 +333,10 @@ cd dist\RiftDesk-Host-win-x64
 
 - **Windows host + web client** (`windows-latest`): runs `scripts/build.ps1 -SkipClientInstall` (client + host tests, publish, zip) and uploads `RiftDesk-Host-win-x64.zip`.
 - **Android release APK** (`ubuntu-latest`): builds the client, runs `cap sync android`, then `./gradlew assembleRelease` signed with the repository's keystore secrets, and verifies the APK with `apksigner`.
-- **Tag releases** (`v*`): attaches both files to a GitHub Release.
+- **iOS device build** (`macos-latest`): runs `cap sync ios` (including CocoaPods), compiles the Release device app for arm64 with code signing disabled, packages it as `RiftDesk-iOS-unsigned.ipa`, and verifies the bundle identifier and executable.
+- **Tag releases** (`v*`): attaches the host zip, signed Android APK and unsigned iOS IPA to a GitHub Release.
 
-The workflow runs on pushes to `main`, pull requests, `v*` tags and manual `workflow_dispatch`. Download the latest artifacts from **Actions -> Build RiftDesk -> latest run -> Artifacts** (30-day retention). The Android job is skipped for pull requests from forks because secrets are not available there.
+The workflow runs on pushes to `main`, pull requests, `v*` tags and manual `workflow_dispatch`. Download the latest artifacts from **Actions -> Build RiftDesk -> latest run -> Artifacts** (30-day retention). The Android job is skipped for pull requests from forks because secrets are not available there. The iOS IPA is unsigned and cannot be installed on an iPhone until it is signed with an Apple Developer certificate and provisioning profile.
 
 Required repository secrets for signed Android builds (Settings -> Secrets and variables -> Actions):
 
@@ -362,7 +363,7 @@ npm run android:open    # Android Studio (needs Android SDK)
 npm run ios:open        # Xcode (macOS only)
 ```
 
-Native builds require the Android SDK (Android Studio) or macOS + Xcode. **No APK or IPA is produced by this repository's build scripts on a machine without those toolchains**, and none is claimed to have been built here. Exact commands, native prerequisites, LAN HTTP / ATS configuration, signing, and troubleshooting are in **[docs/MOBILE.md](docs/MOBILE.md)**.
+Native builds require the Android SDK (Android Studio) or macOS + Xcode. GitHub Actions builds and verifies both the signed Android APK and an unsigned iOS device IPA; installing that IPA on a physical iPhone additionally requires Apple signing credentials. Exact commands, native prerequisites, LAN HTTP / ATS configuration, signing, and troubleshooting are in **[docs/MOBILE.md](docs/MOBILE.md)**.
 
 There is no separate Windows client app: on the PC, the client is the same PWA/web client served by the host (open its LAN URL or `http://127.0.0.1:47800`, or click **Open web client** in the host window).
 
@@ -387,7 +388,7 @@ Honest list for 0.1.0:
 - **No audio, file transfer, or clipboard sync.** Video frames + input only.
 - **Anti-cheat / raw-input games may ignore or block synthetic input.** RiftDesk injects ordinary `SendInput` scan-code key and mouse events - no driver, no gamepad emulation, no anti-cheat bypass. Games that use exclusive raw input or kernel-level anti-cheat may not respond, and some may consider remote input a violation of their terms. Use it where remote play is permitted.
 - **No virtual gamepad.** Games that only support controllers are not supported; keyboard+mouse games only.
-- **Native shells need Android SDK / Xcode to build.** The Android and iOS projects are generated and synced here, but no APK/IPA was compiled on the build machine (no SDK/Xcode available). iOS builds require macOS.
+- **The CI iOS IPA is unsigned.** GitHub Actions compiles the iPhone device app and packages an IPA without Apple signing; install it only after signing it with your Apple Developer certificate and provisioning profile. A locally installable signed IPA also requires macOS + Xcode.
 - **iOS has no pointer lock.** Use the Look pad for camera control; the Mouse look toggle is hidden/disabled there.
 - **LAN HTTP is unencrypted by default.** Use `--tls-cert`, a TLS reverse proxy, or Tailscale on untrusted networks. Self-signed certificates trigger browser warnings and can prevent PWA installation / service-worker registration.
 - **Browser security context:** the PWA / service worker / fullscreen / pointer lock need a secure context. `http://localhost` is a secure context, but `http://<lan-ip>:47800` is not - on phones, install the PWA from HTTPS (Tailscale Serve / reverse proxy / host TLS with a trusted cert) if you need those features. The core session (screen + overlay + touch input) works over plain LAN HTTP in any modern browser.
