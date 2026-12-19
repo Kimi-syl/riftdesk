@@ -42,7 +42,7 @@ jobs:
           $hash = (Get-FileHash dist/RiftDesk-Host-win-x64.zip -Algorithm SHA256).Hash.ToLower()
           "Host zip SHA-256: $hash" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
       - name: Upload host zip
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: RiftDesk-Host-win-x64
           path: dist/RiftDesk-Host-win-x64.zip
@@ -138,7 +138,7 @@ jobs:
           sha256sum artifacts/RiftDesk-Android-release.apk | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload Android APK
         if: steps.check-secrets.outputs.configured == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: RiftDesk-Android-release-apk
           path: artifacts/RiftDesk-Android-release.apk
@@ -209,7 +209,7 @@ jobs:
           unzip -l artifacts/RiftDesk-iOS-unsigned.ipa | head -n 20
           shasum -a 256 artifacts/RiftDesk-iOS-unsigned.ipa | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload unsigned iOS IPA
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: RiftDesk-iOS-unsigned-ipa
           path: artifacts/RiftDesk-iOS-unsigned.ipa
