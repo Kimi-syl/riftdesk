@@ -2,6 +2,10 @@
   "name": "riftdesk-mobile",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
   "description": "RiftDesk Capacitor native shells (Android + iOS) wrapping the built web client in ../client/dist",
   "scripts": {
     "build:client": "npm --prefix ../client run build",

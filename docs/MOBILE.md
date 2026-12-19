@@ -27,8 +27,8 @@ scripts/build.ps1       release build of host + client; mobile shells are built 
 | Target | You need | Notes |
 | --- | --- | --- |
 | Web assets (both) | Node.js 24+, npm | `npm --prefix client install` then `npm --prefix client run build`, or `npm --prefix mobile run build:client`. |
-| Android | Android Studio (Ladybug 2024.2.1 or newer recommended) with Android SDK **API 35** and build-tools, plus a **JDK 21** (Android Studio's bundled JBR 21 works). Set `JAVA_HOME` or use Studio's embedded JDK. | Capacitor 7 targets `compileSdk 35` / `targetSdk 35`, `minSdk 23`. `ANDROID_HOME` should point at your SDK (`%LOCALAPPDATA%\Android\Sdk`). |
-| iOS | **macOS** with **Xcode 16+**, command-line tools, and CocoaPods (`sudo gem install cocoapods` or `brew install cocoapods`). | Capacitor 7's iOS deployment target is iOS 14+. iOS builds cannot be produced on Windows. |
+| Android | Current Android Studio with Android SDK **API 37** and build-tools 37.0.0, plus **JDK 21** (Android Studio's bundled JBR 21 works). Set `JAVA_HOME` or use Studio's embedded JDK. | Capacitor 9 targets `compileSdk 37` / `targetSdk 37`, `minSdk 26`, and uses Gradle 9.8.2. `ANDROID_HOME` should point at your SDK (`%LOCALAPPDATA%\Android\Sdk`). |
+| iOS | **macOS** with **Xcode 16+**, command-line tools, and CocoaPods (`sudo gem install cocoapods` or `brew install cocoapods`). | Capacitor 9's iOS deployment target is iOS 16+. The project uses the SwiftUI app/scene layout. iOS builds cannot be produced on Windows. |
 | Device | Android phone with USB debugging enabled, or iPhone/iPad with a development team for signing. | Emulators/simulators work too, but a real device is the realistic target for gaming latency. |
 
 `mobile/node_modules` is installed with `npm --prefix mobile install` (Capacitor 9.2.x CLI, core, android, ios, TypeScript 7).
@@ -61,7 +61,7 @@ const config: CapacitorConfig = {
 ```
 
 - **`webDir: '../client/dist'`** - `npx cap sync` copies `client/dist` into the native projects' web asset folders (`android/app/src/main/assets/public`, `ios/App/App/public`). Never edit those copies; edit `client/` and sync.
-- **Android cleartext** - Capacitor's WebView loads the app from `http://localhost` (`androidScheme: 'http'`), so requests to `http://<pc-ip>:47800` and `ws://<pc-ip>:47800` are **not** mixed content. The checked-in `android/app/src/main/AndroidManifest.xml` has `android:usesCleartextTraffic="true"` on `<application>` (Capacitor's `cleartext` config key is for live-reload; the manifest attribute is what actually permits plain HTTP - re-add it if you regenerate). Without it, Android 9+ blocks all plain HTTP.
+- **Android cleartext** - Capacitor's WebView loads the app from `http://localhost` (`androidScheme: 'http'`), so requests to `http://<pc-ip>:47800` and `ws://<pc-ip>:47800` are **not** mixed content. The checked-in `android/app/src/main/AndroidManifest.xml` has `android:usesCleartextTraffic="true"` on `<application>`, and Capacitor 9's `cleartext: true` sync also generates `res/xml/network_security_config.xml` and references it from the manifest. Without those settings, Android 9+ blocks all plain HTTP.
 - **iOS ATS** - the app is served from `capacitor://localhost` (Capacitor's default `iosScheme`). `ios/App/App/Info.plist` carries an `NSAppTransportSecurity` dictionary that allows arbitrary loads / local networking so `http://` and `ws://` to LAN IPs work from WKWebView. See [Cleartext & ATS](#cleartext--ats-security-trade-off) below.
 - **Dark background & orientations** - `#05070d` (the client's `theme-color`) is used for the WebView, the native window background, the splash screens and the launch screen. Android's `AndroidManifest.xml` activity is not orientation-locked (both orientations); iOS `Info.plist` lists portrait + both landscape orientations for iPhone and iPad.
 - **Deep links / routing** - none. The client is a single-page app that discovers the host from the address you type; no hostname is baked in.
@@ -95,7 +95,7 @@ Re-apply the platform tweaks if you regenerate (they are described in [Platform 
 
 | Platform | File | What is configured in the checked-in project |
 | --- | --- | --- |
-| Android | `mobile/android/app/src/main/AndroidManifest.xml` | `android:usesCleartextTraffic="true"` and `android:allowBackup="false"` on `<application>`; `android:screenOrientation` **absent** on the main activity (both orientations); theme `@style/AppTheme` |
+| Android | `mobile/android/app/src/main/AndroidManifest.xml` | `android:usesCleartextTraffic="true"`, generated `networkSecurityConfig`, and `android:allowBackup="false"` on `<application>`; `android:screenOrientation` **absent** on the main activity (both orientations); theme `@style/AppTheme` |
 | Android | `mobile/android/app/src/main/res/values/styles.xml` + `values/colors.xml` | dark `AppTheme` / `AppTheme.NoActionBar` (`windowBackground`, `statusBarColor`, `navigationBarColor` = `#05070D`) and `AppTheme.NoActionBarLaunch` (`windowSplashScreenBackground` = `#05070D`, `postSplashScreenTheme`) |
 | Android | `mobile/android/app/src/main/res/drawable*/splash.png`, `mipmap-*/ic_launcher*.png`, `values/ic_launcher_background.xml` | RiftDesk splash (client icon on `#05070D`) for every portrait/landscape density; launcher icons + adaptive-icon foreground generated from `client/dist/icons/icon-512.png`; adaptive background `#05070D` |
 | iOS | `mobile/ios/App/App/Info.plist` | `NSAppTransportSecurity` (`NSAllowsArbitraryLoads`, `NSAllowsLocalNetworking`), `NSLocalNetworkUsageDescription`, `UIUserInterfaceStyle` = `Dark`, `UISupportedInterfaceOrientations` (portrait + both landscape; iPad also upside-down) |
