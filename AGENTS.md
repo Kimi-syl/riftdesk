@@ -10,3 +10,9 @@ For fixes and build work in this repository, always complete this loop instead o
 6. Continue until the GitHub Actions run for the latest pushed commit succeeds, then report the run URL and artifacts.
 
 Do not leave requested fixes uncommitted or merely schedule periodic checks while waiting for a push that has not happened.
+
+## Branches and pull requests
+
+- Commit small fixes, maintenance, dependency bumps, documentation updates, and CI tweaks directly to `main`, then push and verify CI.
+- Use pull requests only for experimental or large, risky features that benefit from review before landing.
+- When the user asks to merge pull requests, merge all open PRs into `main`, update any conflicting branches, and verify the resulting CI run on `main`.
