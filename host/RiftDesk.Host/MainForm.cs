@@ -9,16 +9,17 @@ using RiftDesk.Core.Server;
 namespace RiftDesk.Host;
 
 /// <summary>
-/// The RiftDesk control panel: one dark, fixed-size window with the pairing PIN, LAN URL, QR code, connected
-/// devices, the remote-input switch and stream settings. Headless mode never constructs this form.
+/// The RiftDesk control panel: one dark, fixed-size window with the pairing PIN, primary/Tailscale URL, QR code,
+/// connected devices, the remote-input switch and stream settings. Headless mode never constructs this form.
 /// </summary>
 internal sealed class MainForm : Form
 {
-    // Fixed 96-DPI layout (560 x 784). AutoScaleMode.None so the hand-placed coordinates stay exact.
-    private const int W = 560, H = 784;
+    // Fixed 96-DPI layout (560 x 908). AutoScaleMode.None so the hand-placed coordinates stay exact.
+    private const int W = 560, H = 908;
     private static readonly Rectangle CardDevices = new(22, 80, 516, 168);
     private static readonly Rectangle CardConnect = new(22, 260, 516, 252);
-    private static readonly Rectangle CardControls = new(22, 524, 516, 160);
+    private static readonly Rectangle CardTailscale = new(22, 524, 516, 112);
+    private static readonly Rectangle CardControls = new(22, 648, 516, 160);
 
     private readonly HostArgs _args;
     private readonly RiftDeskOptions _baseOptions;
@@ -43,6 +44,7 @@ internal sealed class MainForm : Form
     private RDButton _btnDisplay = null!;
     private RDButton _btnOpen = null!;
     private RDButton _btnQuit = null!;
+    private RDButton _btnTailscale = null!;
     private RDToggle _toggle = null!;
     private NumericUpDown _numFps = null!;
     private NumericUpDown _numQuality = null!;
@@ -80,6 +82,8 @@ internal sealed class MainForm : Form
         {
             var s = _server;
             if (s == null) return string.Empty;
+            var ts = s.Tailscale.Status;
+            if (ts.Enabled && ts.IsRunning && !string.IsNullOrWhiteSpace(ts.Url)) return ts.Url;
             return s.PrimaryUrl;
         }
     }
@@ -89,20 +93,21 @@ internal sealed class MainForm : Form
         _btnCopy = AddButton("Copy", ButtonStyle.Secondary, "\uE8C8", new Rectangle(436, 296, 84, 40), () => CopyUrl());
         _btnNewPin = AddButton("New PIN", ButtonStyle.Secondary, "\uE72C", new Rectangle(40, 450, 124, 34), NewPin);
         _btnDisconnect = AddButton("Disconnect all", ButtonStyle.Danger, "\uE8CD", new Rectangle(380, 200, 140, 34), () => _ = DisconnectAllAsync());
-        _btnApply = AddButton("Apply", ButtonStyle.Secondary, "\uE73E", new Rectangle(436, 604, 84, 32), () => _ = ApplyAsync());
-        _btnDisplay = AddButton(DisplayLabel(), ButtonStyle.Secondary, string.Empty, new Rectangle(296, 604, 132, 32), CycleDisplay);
+        _btnApply = AddButton("Apply", ButtonStyle.Secondary, "\uE73E", new Rectangle(436, 728, 84, 32), () => _ = ApplyAsync());
+        _btnDisplay = AddButton(DisplayLabel(), ButtonStyle.Secondary, string.Empty, new Rectangle(296, 728, 132, 32), CycleDisplay);
         _btnDisplay.Font = Theme.Small;
-        _btnOpen = AddButton("Open web client", ButtonStyle.Primary, "\uE774", new Rectangle(22, 700, 156, 36), OpenWebClient);
+        _btnOpen = AddButton("Open web client", ButtonStyle.Primary, "\uE774", new Rectangle(22, 824, 156, 36), OpenWebClient);
         _btnOpen.Backdrop = Theme.Bg;
-        _btnQuit = AddButton("Quit", ButtonStyle.Danger, "\uE7E8", new Rectangle(442, 700, 96, 36), Close);
+        _btnQuit = AddButton("Quit", ButtonStyle.Danger, "\uE7E8", new Rectangle(442, 824, 96, 36), Close);
         _btnQuit.Backdrop = Theme.Bg;
+        _btnTailscale = AddButton("Retry Tailscale", ButtonStyle.Secondary, "\uE72C", new Rectangle(342, 554, 174, 34), () => _ = RetryTailscaleAsync());
 
-        _toggle = new RDToggle { Location = new Point(474, 536), Enabled = false };
+        _toggle = new RDToggle { Location = new Point(474, 660), Enabled = false };
         _toggle.CheckedChanged += (_, _) => OnToggleChanged();
         Controls.Add(_toggle);
 
-        _numFps = AddNumeric(2, 30, _baseOptions.Fps, new Rectangle(72, 608, 46, 24));
-        _numQuality = AddNumeric(20, 95, _baseOptions.JpegQuality, new Rectangle(184, 608, 46, 24));
+        _numFps = AddNumeric(2, 30, _baseOptions.Fps, new Rectangle(72, 732, 46, 24));
+        _numQuality = AddNumeric(20, 95, _baseOptions.JpegQuality, new Rectangle(184, 732, 46, 24));
 
         _qr = new QrView { Location = new Point(396, 348) };
         Controls.Add(_qr);
@@ -144,6 +149,7 @@ internal sealed class MainForm : Form
         _btnDisconnect.Enabled = enabled;
         _btnApply.Enabled = enabled;
         _btnOpen.Enabled = enabled;
+        _btnTailscale.Enabled = enabled;
         _btnDisplay.Enabled = enabled && _displays.Count > 1;
     }
 
@@ -235,6 +241,7 @@ internal sealed class MainForm : Form
         server.ClientsChanged += OnServerChanged;
         server.PairingChanged += OnServerChanged;
         server.InputEnabledChanged += OnInputEnabledChanged;
+        server.Tailscale.Changed += OnServerChanged;
         UpdateQr();
         UpdateUi();
     }
@@ -355,6 +362,19 @@ internal sealed class MainForm : Form
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { /* ignore */ }
     }
 
+    private async Task RetryTailscaleAsync()
+    {
+        var s = _server;
+        if (s == null || _restarting) return;
+        _btnTailscale.Enabled = false;
+        try { await s.Tailscale.RefreshAsync(); } catch { /* status carries the failure */ }
+        if (!IsDisposed)
+        {
+            UpdateQr();
+            UpdateUi();
+        }
+    }
+
     private void UpdateQr()
     {
         var url = PrimaryUrl;
@@ -406,6 +426,7 @@ internal sealed class MainForm : Form
             _btnCopy.Icon = "\uE8C8";
             _btnCopy.Invalidate();
         }
+        UpdateQr();
         Invalidate();
     }
 
@@ -423,8 +444,57 @@ internal sealed class MainForm : Form
         PaintHeader(g);
         PaintDevices(g);
         PaintConnect(g);
+        PaintTailscale(g);
         PaintControls(g);
         PaintFooter(g);
+    }
+
+    private void PaintTailscale(Graphics g)
+    {
+        Draw.FillRound(g, CardTailscale, 16f, Theme.Surface);
+        Draw.StrokeRound(g, new RectangleF(CardTailscale.X + 0.5f, CardTailscale.Y + 0.5f, CardTailscale.Width - 1f, CardTailscale.Height - 1f), 16f, Theme.Border);
+        Draw.Text(g, "TAILSCALE", Theme.Caps, Theme.Muted, 40, 539);
+
+        var s = _server;
+        var ts = s?.Tailscale.Status;
+        string title;
+        string detail;
+        Color titleColor;
+        if (ts == null || ts.State == RiftDesk.Core.Tailscale.TailscaleState.Disabled)
+        {
+            title = "Disabled";
+            titleColor = Theme.Dim;
+            detail = "Start with Tailscale integration enabled, or use --tailscale in headless mode.";
+        }
+        else if (ts.IsRunning)
+        {
+            title = "Connected · " + (ts.DnsName ?? ts.HostName ?? "tailnet");
+            titleColor = Theme.Lime;
+            detail = !string.IsNullOrWhiteSpace(ts.Url) ? ts.Url : (ts.DirectUrl ?? string.Empty);
+        }
+        else if (ts.State == RiftDesk.Core.Tailscale.TailscaleState.NotInstalled)
+        {
+            title = "Tailscale not installed";
+            titleColor = Theme.Amber;
+            detail = ts.Error ?? "Install Tailscale for Windows, then click Retry Tailscale.";
+        }
+        else if (ts.State == RiftDesk.Core.Tailscale.TailscaleState.NotConnected)
+        {
+            title = "Tailscale not connected";
+            titleColor = Theme.Amber;
+            detail = ts.Error ?? "Sign in and connect Tailscale, then click Retry Tailscale.";
+        }
+        else
+        {
+            title = "Tailscale needs attention";
+            titleColor = Theme.Pink;
+            detail = ts.Error ?? "Check Tailscale Serve and click Retry Tailscale.";
+        }
+
+        Draw.TextIn(g, title, Theme.BodyBold, titleColor, new Rectangle(40, 557, 292, 26),
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        Draw.TextIn(g, detail, Theme.Small, Theme.Muted, new Rectangle(40, 592, 476, 26),
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
     }
 
     private static void PaintBackdrop(Graphics g)
@@ -605,28 +675,28 @@ internal sealed class MainForm : Form
         Draw.FillRound(g, CardControls, 16f, Theme.Surface);
         Draw.StrokeRound(g, new RectangleF(CardControls.X + 0.5f, CardControls.Y + 0.5f, CardControls.Width - 1f, CardControls.Height - 1f), 16f, Theme.Border);
 
-        Draw.Text(g, "CONTROLS", Theme.Caps, Theme.Muted, 40, 539);
-        Draw.Text(g, "Allow remote keyboard & mouse", Theme.Body, Theme.Text, 40, 540);
-        Draw.Text(g, "When off, every held key and button is released immediately.", Theme.Small, Theme.Dim, 40, 566);
-        Draw.Divider(g, 40, 520, 590);
+        Draw.Text(g, "CONTROLS", Theme.Caps, Theme.Muted, 40, 663);
+        Draw.Text(g, "Allow remote keyboard & mouse", Theme.Body, Theme.Text, 40, 664);
+        Draw.Text(g, "When off, every held key and button is released immediately.", Theme.Small, Theme.Dim, 40, 690);
+        Draw.Divider(g, 40, 644, 590);
 
-        Draw.Text(g, "FPS", Theme.Small, Theme.Muted, 40, 613);
-        Draw.Text(g, "Quality", Theme.Small, Theme.Muted, 132, 613);
-        Draw.Text(g, "Display", Theme.Small, Theme.Muted, 244, 613);
+        Draw.Text(g, "FPS", Theme.Small, Theme.Muted, 40, 737);
+        Draw.Text(g, "Quality", Theme.Small, Theme.Muted, 132, 737);
+        Draw.Text(g, "Display", Theme.Small, Theme.Muted, 244, 737);
 
         // Numeric wells (the NumericUpDown controls sit inside these rounded wells).
-        Draw.FillRound(g, new RectangleF(68, 604, 54, 32), 9f, Theme.Surface2);
-        Draw.StrokeRound(g, new RectangleF(68.5f, 604.5f, 53f, 31f), 9f, Theme.Border);
-        Draw.FillRound(g, new RectangleF(180, 604, 54, 32), 9f, Theme.Surface2);
-        Draw.StrokeRound(g, new RectangleF(180.5f, 604.5f, 53f, 31f), 9f, Theme.Border);
+        Draw.FillRound(g, new RectangleF(68, 728, 54, 32), 9f, Theme.Surface2);
+        Draw.StrokeRound(g, new RectangleF(68.5f, 728.5f, 53f, 31f), 9f, Theme.Border);
+        Draw.FillRound(g, new RectangleF(180, 728, 54, 32), 9f, Theme.Surface2);
+        Draw.StrokeRound(g, new RectangleF(180.5f, 728.5f, 53f, 31f), 9f, Theme.Border);
 
-        Draw.Text(g, "Changing stream settings restarts capture; paired devices reconnect automatically.", Theme.Small, Theme.Dim, 40, 650);
+        Draw.Text(g, "Changing stream settings restarts capture; paired devices reconnect automatically.", Theme.Small, Theme.Dim, 40, 774);
     }
 
     private void PaintFooter(Graphics g)
     {
         var text = $"RiftDesk {RiftDeskOptions.ProductVersion}  ·  {_baseOptions.HostName}  ·  data: {_baseOptions.DataDirectory}";
-        Draw.TextIn(g, text, Theme.Small, Theme.Dim, new Rectangle(22, 744, 516, 16),
+        Draw.TextIn(g, text, Theme.Small, Theme.Dim, new Rectangle(22, 868, 516, 16),
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
     }
 

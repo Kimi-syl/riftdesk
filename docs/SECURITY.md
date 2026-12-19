@@ -12,6 +12,7 @@ RiftDesk gives a remote device the same keyboard and mouse a person sitting at t
 - Wrong-PIN attempts are rate limited per IP: 5 failures in 60 seconds locks that IP out for 60 seconds. This slows, but does not eliminate, online guessing of a 6-digit PIN on a LAN. The 5-minute PIN rotation and manual "New PIN" limit exposure.
 - WebSocket URLs carry the token in the query string. ASP.NET request logging is set to Warning so token-bearing URLs are not written to the host log. Avoid sharing logs or browser history. Native clients may send `Authorization: Bearer` instead.
 - Pairing is LAN-oriented. **Do not expose port 47800 directly to the internet.** Use TLS and an authenticated tunnel/reverse proxy (see below).
+- **Tailscale integration:** the Windows host can publish itself through the installed Tailscale service using `tailscale serve --bg --https=47843 http://127.0.0.1:47800`. It refuses to reuse a conflicting Serve port and refuses any port with public Funnel enabled; it never invokes `tailscale funnel`. Tailnet access is private network access only - RiftDesk's PIN/token gate still applies. The host removes the Serve rule it created on graceful shutdown.
 
 ## Using RiftDesk on untrusted networks
 

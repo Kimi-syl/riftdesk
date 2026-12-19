@@ -41,6 +41,7 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 | Host | Hard auto-release: socket close, abort, timeout, pause, disconnect-all, shutdown all release every held key/button | [x] |
 | Host | Pairing: 6-digit PIN (5 min, rotates), 10-token cap, SHA-256-hashed tokens persisted, per-IP brute-force lockout | [x] |
 | Host | TLS via PFX (`--tls-cert` / `--tls-password`) -> HTTPS + WSS | [x] |
+| Host | Native Tailscale integration: detects the installed tailnet, publishes via Tailscale Serve HTTPS, shows the tailnet URL/QR, and never enables public Funnel | [x] |
 | Web client | Boot/connect screen: same-origin auto-detect, remote host form, recent hosts, friendly errors | [x] |
 | Web client | Session stage: live canvas, latency (ping RTT), connection-lost overlay with Reconnect | [x] |
 | Web client | Keyboard capture (physical `KeyboardEvent.code`, held-key tracking, release on blur/hidden/disconnect) | [x] |
@@ -187,6 +188,23 @@ Open from the toolbar.
 
 ---
 
+## Tailscale integration (native, low latency)
+
+When **Tailscale for Windows** is installed and connected, the WinForms host automatically detects the local node and publishes RiftDesk through `tailscale serve` on HTTPS port **47843** (kept separate from TailRemote's 7443 so both can coexist). The host's Tailscale card shows the tailnet status, **Copy** and **Open web client** use the tailnet HTTPS URL, and the QR code encodes it for a phone on the same tailnet:
+
+```
+https://<machine>.<tailnet>.ts.net:47843
+```
+
+- **Native, no bundled VPN client:** RiftDesk calls the installed `tailscale.exe` directly, discovers it from Program Files, the Tailscale Windows service, or PATH, and uses the existing WireGuard identity/service. Nothing is logged, no node keys are read, and there is no cloud account or relay inside RiftDesk.
+- **Low latency:** Tailscale Serve proxies to the local RiftDesk listener over loopback and leaves media on Tailscale's direct peer-to-peer WireGuard path. The host also reports the direct tailnet IPv4 URL (for example `http://100.x.y.z:47800`) in headless status/ready files; that URL skips the local Serve proxy for the lowest overhead when you do not need a browser secure context. Use the HTTPS URL for PWA install, fullscreen, and service-worker features.
+- **Requirements:** Install Tailscale for Windows, sign in, and connect. Enable **MagicDNS** and **HTTPS Certificates** in the Tailscale Admin Console for the automatic Serve route. If Tailscale is turned on after RiftDesk started, click **Retry Tailscale** in the host window.
+- **Safety:** if port 47843 already serves another app, RiftDesk refuses to overwrite it. It also refuses any route with public **Funnel** enabled. The host removes the Serve rule it created when it exits gracefully. RiftDesk's PIN/token authentication still applies on the tailnet; Tailscale adds private network access, not a replacement for pairing.
+- **Headless mode:** `--tailscale` enables it explicitly (headless defaults to off for QA isolation); `--tailscale-https-port <port>` changes 47843; `--no-tailscale` disables it in UI mode. The ready file includes a `tailscale` object with `state`, `url`, `directUrl`, `dnsName`, `peerCount`, and `error`.
+- **Local TLS:** if you start the host with `--tls-cert`, automatic Tailscale Serve setup is skipped with a clear status message (Serve expects a local HTTP target). Use the direct tailnet URL or run Tailscale Serve manually instead.
+
+---
+
 ## Pairing & security
 
 - **PIN:** 6 random digits shown only on the host screen, valid for **5 minutes**, rotated on expiry, on every successful pairing, and by **New PIN**. A fixed PIN (`--pin`) exists only for dev/QA.
@@ -254,6 +272,8 @@ npm --prefix client run dev          # Vite only (host must be on port 47800)
 | `--fps <int>` / `--quality <int>` | Stream settings (fps 2-30, JPEG quality 20-95; defaults 12 / 60). |
 | `--display <index>` | Captured display index (default primary). |
 | `--no-input` | Start with remote keyboard & mouse disabled. |
+| `--tailscale` / `--no-tailscale` | Enable Tailscale Serve integration in headless mode / disable it in UI mode (UI mode enables it automatically when Tailscale is available). |
+| `--tailscale-https-port <port>` | Tailnet HTTPS port for Tailscale Serve, default `47843`. |
 | `--tls-cert <pfx>` `--tls-password <pw>` | Serve HTTPS + WSS with a PFX certificate. |
 | `--ready-file <path>` | Headless: write `{"url":"...","pin":"..."}` atomically once listening. |
 | `--log-file <path>` | Optional log file. |
@@ -376,7 +396,7 @@ There is no separate Windows client app: on the PC, the client is the same PWA/w
 - **Same LAN (default):** run `RiftDesk.Host.exe` on the PC, open `http://<pc-ip>:47800` on the phone. Plain HTTP/WS, zero configuration, trusted networks only.
 - **Windows firewall:** allow inbound TCP **47800** on Private networks. Exact PowerShell / UI steps: [docs/DEPLOY.md](docs/DEPLOY.md#windows-firewall).
 - **HTTPS/WSS on the host:** `RiftDesk.Host.exe --tls-cert C:\certs\riftdesk.pfx --tls-password <pw>` -> clients use `https://<pc>:47800`.
-- **Tailscale / reverse proxy:** put the host behind `tailscale serve` or a TLS reverse proxy (Caddy/nginx) so you never expose port 47800. Walkthroughs: [docs/DEPLOY.md](docs/DEPLOY.md#option-c---tailscale-recommended-for-remote-play).
+- **Tailscale / reverse proxy:** the host integrates with the installed Tailscale automatically in UI mode (or with `--tailscale` in headless mode), or you can place it behind a manual `tailscale serve` / TLS reverse proxy. Walkthroughs: [docs/DEPLOY.md](docs/DEPLOY.md#option-c---tailscale-recommended-for-remote-play).
 - **Never port-forward 47800 on your router.** See [docs/SECURITY.md](docs/SECURITY.md) and [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ---

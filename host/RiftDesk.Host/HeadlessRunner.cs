@@ -137,6 +137,21 @@ internal static class HeadlessRunner
             log.ConsoleOnly("Pairing PIN: " + server.Pairing.CurrentPin + (server.Pairing.IsFixedPin ? " (fixed)" : ""));
         }
 
+        void LogTailscale()
+        {
+            var ts = server.Tailscale.Status;
+            if (ts.State == RiftDesk.Core.Tailscale.TailscaleState.Disabled) return;
+            if (ts.IsRunning && !string.IsNullOrWhiteSpace(ts.Url))
+            {
+                log.Line($"tailscale: {ts.DnsName} · {ts.Url}" +
+                         (!string.IsNullOrWhiteSpace(ts.DirectUrl) ? $" (direct {ts.DirectUrl})" : string.Empty));
+            }
+            else
+            {
+                log.Line($"tailscale: {ts.State}" + (string.IsNullOrWhiteSpace(ts.Error) ? string.Empty : " · " + ts.Error));
+            }
+        }
+
         WriteReadyFile();
 
         var extraLanUrls = server.LanUrls.Where(u => !string.Equals(u, server.LocalUrl, StringComparison.Ordinal)).ToList();
@@ -147,6 +162,7 @@ internal static class HeadlessRunner
         log.Line($"data dir: {options.DataDirectory}");
         log.Line($"stream: {options.Fps} fps, JPEG quality {options.JpegQuality}, display {options.DisplayIndex} ({server.Screen.DisplaySize.Width}x{server.Screen.DisplaySize.Height})");
         log.Line($"remote input: {(options.InputEnabled ? "enabled" : "disabled at start")}");
+        LogTailscale();
         log.Line($"ready file: {readyPath ?? "(none)"}");
         if (readyPath != null)
         {
@@ -173,6 +189,15 @@ internal static class HeadlessRunner
             }
         }
         server.PairingChanged += OnPairingChanged;
+        void OnTailscaleChanged()
+        {
+            lock (pairingLogGate)
+            {
+                WriteReadyFile();
+                LogTailscale();
+            }
+        }
+        server.Tailscale.Changed += OnTailscaleChanged;
         server.ClientsChanged += () => log.Line($"clients: {server.Clients.Count} connected");
         server.InputEnabledChanged += enabled => log.Line(enabled ? "remote input enabled" : "remote input disabled (all held keys/buttons released)");
 
@@ -226,6 +251,7 @@ internal static class HeadlessRunner
         finally
         {
             server.PairingChanged -= OnPairingChanged;
+            server.Tailscale.Changed -= OnTailscaleChanged;
             if (readyPath != null)
             {
                 try { File.Delete(readyPath); } catch { /* ignore */ }
@@ -300,6 +326,7 @@ internal static class HeadlessRunner
 
         var pin = server.Pairing.CurrentPin;
         var display = server.Screen.DisplaySize;
+        var ts = server.Tailscale.Status;
         var payload = new Dictionary<string, object?>
         {
             ["url"] = server.LocalUrl,
@@ -312,6 +339,21 @@ internal static class HeadlessRunner
             ["urls"] = server.Urls,
             ["lanUrls"] = server.LanUrls,
             ["loopbackUrl"] = server.LoopbackUrl,
+            ["tailscaleUrl"] = ts.Url,
+            ["tailscale"] = new Dictionary<string, object?>
+            {
+                ["state"] = ts.State.ToString(),
+                ["enabled"] = ts.Enabled,
+                ["serveConfigured"] = ts.ServeConfigured,
+                ["url"] = ts.Url,
+                ["directUrl"] = ts.DirectUrl,
+                ["dnsName"] = ts.DnsName,
+                ["ipv4"] = ts.IPv4,
+                ["httpsPort"] = ts.HttpsPort,
+                ["peerCount"] = ts.PeerCount,
+                ["directPeerCount"] = ts.DirectPeerCount,
+                ["error"] = ts.Error,
+            },
             ["pinFixed"] = server.Pairing.IsFixedPin,
             ["pinExpiresAt"] = server.Pairing.PinExpiresAt?.ToString("O", CultureInfo.InvariantCulture),
             ["pinLifetimeSeconds"] = 300,

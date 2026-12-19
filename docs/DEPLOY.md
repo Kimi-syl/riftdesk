@@ -256,6 +256,8 @@ server {
 
 [Tailscale](https://tailscale.com) is a WireGuard mesh VPN. Install it on the gaming PC and on the phone; both sign in to the same tailnet. Traffic is encrypted and only tailnet devices can reach the host - no router port forwarding, no certificates to manage.
 
+RiftDesk's Windows UI mode integrates with the installed Tailscale automatically. When Tailscale is connected and MagicDNS/HTTPS Certificates are enabled, the host runs `tailscale serve --bg --https=47843 http://127.0.0.1:47800` (refusing conflicts or Funnel), displays the resulting `https://<machine>.<tailnet>.ts.net:47843` URL and QR code, and removes its Serve rule on graceful exit. Use **Retry Tailscale** after changing Tailscale state. Port 47843 is deliberately different from TailRemote's 7443 so both hosts can coexist. Headless mode uses `--tailscale` explicitly; `--tailscale-https-port` changes the port and `--no-tailscale` disables the UI integration.
+
 **1. Plain tailnet address (simplest):**
 
 ```powershell
@@ -266,7 +268,7 @@ tailscale ip -4                  # e.g. 100.101.102.103
 
 On the phone (with Tailscale connected), open `http://100.101.102.103:47800` and pair. The traffic is inside WireGuard, so plain HTTP on the tailnet is encrypted in transit. (The browser shows a "not secure" HTTP indicator because the URL is http - that is expected; PWA install/service worker still need a secure context, see below.)
 
-**2. Tailscale Serve (HTTPS with a real certificate on your tailnet):**
+**2. Manual Tailscale Serve (HTTPS with a real certificate on your tailnet):**
 
 ```powershell
 # On the PC: proxy https://<machine>.<tailnet>.ts.net -> http://127.0.0.1:47800
@@ -285,6 +287,8 @@ Run the host bound to loopback so only Tailscale Serve can reach it:
 On the phone (Tailscale connected), open `https://<machine>.<tailnet>.ts.net` in the browser - a trusted HTTPS URL, so PWA installation, fullscreen, pointer lock, and the service worker all work. When pairing through the client's host field, enter the address with the port spelled out: `https://<machine>.<tailnet>.ts.net:443` (the client defaults a missing port to 47800; Tailscale Serve listens on 443). Turn it off with `tailscale serve reset`.
 
 **3. Do not use `tailscale funnel` for RiftDesk.** Funnel exposes the host to the **public internet**. RiftDesk's only application gate is the PIN + bearer token; exposing it publicly is not a supported configuration. If you truly need internet access, use Funnel only behind an additional authentication proxy you control - and accept that RiftDesk's LAN-oriented rate limiting was not designed for the public internet.
+
+RiftDesk's automatic Serve integration explicitly refuses a port with Funnel enabled and never invokes `tailscale funnel`. The direct tailnet URL (`http://100.x.y.z:47800`) bypasses the local Serve proxy for lower overhead on clients that do not need PWA HTTPS features; the HTTPS Serve URL is preferred for phones so service worker, fullscreen, and pointer lock work in a secure context.
 
 **Tailscale ACLs:** if you use ACLs, restrict who can reach the PC on TCP 47800 (or 443 for Serve). Example intent: only your own devices can reach `tag:riftdesk-host:47800`. Tailscale's default "allow all in tailnet" is fine for a personal tailnet.
 

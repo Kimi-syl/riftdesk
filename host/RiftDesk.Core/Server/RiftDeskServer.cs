@@ -20,6 +20,7 @@ using RiftDesk.Core.Capture;
 using RiftDesk.Core.Input;
 using RiftDesk.Core.Pairing;
 using RiftDesk.Core.Protocol;
+using RiftDesk.Core.Tailscale;
 
 namespace RiftDesk.Core.Server;
 
@@ -71,6 +72,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private readonly RiftDeskOptions _options;
     private readonly PairingService _pairing;
     private readonly InputArbiter _arbiter;
+    private readonly TailscaleIntegration _tailscale;
     private readonly IScreenSource _screen;
     private readonly bool _ownsScreen;
     private readonly CancellationTokenSource _cts = new();
@@ -98,7 +100,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private TaskCompletionSource _frameSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _captureWake = new(0, 1);
 
-    private RiftDeskServer(RiftDeskOptions options, PairingService pairing, InputArbiter arbiter, IScreenSource screen, bool ownsScreen, string webRoot)
+    private RiftDeskServer(RiftDeskOptions options, PairingService pairing, InputArbiter arbiter, IScreenSource screen, bool ownsScreen, string webRoot, ITailscaleCli? tailscaleCli)
     {
         _options = options;
         _pairing = pairing;
@@ -107,6 +109,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
         _ownsScreen = ownsScreen;
         _webRoot = webRoot;
         _bindAddress = RiftDeskOptions.ParseBindAddress(options.BindAddress);
+        _tailscale = new TailscaleIntegration(options.TailscaleEnabled, options.TailscaleHttpsPort, options.TailscaleExecutablePath, tailscaleCli);
         _pairing.Changed += OnPairingChanged;
         _arbiter.EnabledChanged += OnInputEnabledChanged;
     }
@@ -116,6 +119,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
     public RiftDeskOptions Options => _options;
     public PairingService Pairing => _pairing;
     public InputArbiter Input => _arbiter;
+    public TailscaleIntegration Tailscale => _tailscale;
     public IScreenSource Screen => _screen;
     public bool InputEnabled => _arbiter.Enabled;
     public bool IsStopping => Volatile.Read(ref _stopping) != 0;
@@ -164,7 +168,8 @@ public sealed class RiftDeskServer : IAsyncDisposable
         RiftDeskOptions options,
         IInputSink? input = null,
         IScreenSource? screen = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        ITailscaleCli? tailscaleCli = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         var normalized = options.Normalize();
@@ -195,7 +200,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
         var arbiter = new InputArbiter(sink, normalized.InputEnabled);
         var webRoot = Path.GetFullPath(normalized.WebRoot ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"));
 
-        var server = new RiftDeskServer(normalized, pairing, arbiter, screenSource, ownsScreen, webRoot);
+        var server = new RiftDeskServer(normalized, pairing, arbiter, screenSource, ownsScreen, webRoot, tailscaleCli);
         try
         {
             await server.StartCoreAsync(ct).ConfigureAwait(false);
@@ -289,6 +294,10 @@ public sealed class RiftDeskServer : IAsyncDisposable
         Urls = advertised.Urls;
         LanUrls = advertised.LanUrls;
 
+        string localTarget = Scheme == "http" && !string.IsNullOrWhiteSpace(LoopbackUrl) ? LoopbackUrl : LocalUrl;
+        _tailscale.SetTarget(Port, Scheme, localTarget);
+        await _tailscale.StartAsync(ct).ConfigureAwait(false);
+
         _pumpTask = Task.Run(() => PumpLoopAsync(_cts.Token));
         _watchdogTask = Task.Run(() => WatchdogLoopAsync(_cts.Token));
     }
@@ -349,6 +358,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private async Task DisposeCoreAsync()
     {
         try { _cts.Cancel(); } catch { }
+        try { await _tailscale.StopAsync().ConfigureAwait(false); } catch { }
         if (_ownsScreen) { try { _screen.Dispose(); } catch { } }
         try { _pairing.Changed -= OnPairingChanged; } catch { }
         try { _arbiter.EnabledChanged -= OnInputEnabledChanged; } catch { }

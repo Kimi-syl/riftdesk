@@ -7,6 +7,7 @@ public sealed class RiftDeskOptions
 {
     public const string ProductVersion = "0.1.0";
     public const int DefaultPort = 47800;
+    public const int DefaultTailscaleHttpsPort = 47843;
 
     /// <summary>TCP port; 0 asks the OS for an ephemeral port (used by tests).</summary>
     public int Port { get; set; } = DefaultPort;
@@ -41,6 +42,15 @@ public sealed class RiftDeskOptions
 
     public string? TlsCertPath { get; set; }
     public string? TlsCertPassword { get; set; }
+
+    /// <summary>Publish the host on the local Tailscale tailnet via `tailscale serve` when available.</summary>
+    public bool TailscaleEnabled { get; set; }
+
+    /// <summary>Tailnet HTTPS port for Tailscale Serve (explicitly typed by RiftDesk clients). Default 47843.</summary>
+    public int TailscaleHttpsPort { get; set; } = DefaultTailscaleHttpsPort;
+
+    /// <summary>Optional explicit tailscale.exe path (tests/custom installs). Null uses standard discovery.</summary>
+    public string? TailscaleExecutablePath { get; set; }
 
     /// <summary>Machine name announced in hello/status/welcome/ready.</summary>
     public string HostName { get; set; } = Environment.MachineName;
@@ -86,6 +96,7 @@ public sealed class RiftDeskOptions
             throw new ArgumentException("FixedPin must be exactly 6 decimal digits.", nameof(FixedPin));
         if (string.IsNullOrWhiteSpace(DataDirectory)) throw new ArgumentException("DataDirectory is required.", nameof(DataDirectory));
         if (TlsCertPath != null && !File.Exists(TlsCertPath)) throw new ArgumentException("TlsCertPath does not exist: " + TlsCertPath, nameof(TlsCertPath));
+        if (TailscaleHttpsPort is < 1 or > 65535) throw new ArgumentException("TailscaleHttpsPort must be between 1 and 65535.", nameof(TailscaleHttpsPort));
 
         return new RiftDeskOptions
         {
@@ -101,6 +112,9 @@ public sealed class RiftDeskOptions
             PairingEnabled = PairingEnabled,
             TlsCertPath = TlsCertPath,
             TlsCertPassword = TlsCertPassword,
+            TailscaleEnabled = TailscaleEnabled,
+            TailscaleHttpsPort = TailscaleHttpsPort,
+            TailscaleExecutablePath = string.IsNullOrWhiteSpace(TailscaleExecutablePath) ? null : TailscaleExecutablePath.Trim(),
             HostName = string.IsNullOrWhiteSpace(HostName) ? Environment.MachineName : HostName.Trim(),
             AckTimeout = AckTimeout,
             HeartbeatTimeout = HeartbeatTimeout,
