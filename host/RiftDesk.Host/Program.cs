@@ -19,6 +19,18 @@ internal static class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
+        // UI mode is single-instance (the host lives in the tray). Headless instances stay independent.
+        using var mutex = new Mutex(initiallyOwned: true, @"Local\RiftDesk.Host.UI", out bool createdNew);
+        if (!createdNew)
+        {
+            MessageBox.Show(
+                "RiftDesk is already running.\n\nLook for the RiftDesk icon in the system tray (click the ^ arrow near the clock).",
+                "RiftDesk",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            return 0;
+        }
+
         try
         {
             using var form = new MainForm(parsed);

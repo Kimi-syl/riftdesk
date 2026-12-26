@@ -294,6 +294,6 @@ Layout JSON is versioned and validated on import. Coordinates are percentages of
 - Pairing proves the user can see the host screen (6-digit PIN shown only on the host UI).
 - Possession of a pairing token grants screen view and (unless the host operator has disabled remote input) full keyboard/mouse control. Treat tokens like passwords.
 - LAN HTTP/WS is unencrypted by default for zero-configuration use. For untrusted networks use `--tls-cert` (PFX) on the host, or put the host behind a trusted TLS reverse proxy / Tailscale Serve. See `docs/SECURITY.md`.
-- The host UI shows connected clients, lets the operator pause remote input, regenerate the PIN, disconnect active clients and toggle system audio sharing. Revoking all stored tokens is done by closing the host and deleting `state.json` (see `docs/DEPLOY.md`).
+- The host UI shows connected clients, lets the operator pause remote input, regenerate the PIN, disconnect active clients, toggle system audio sharing, and manage paired devices (per-device revoke and revoke all). Revocation removes the stored token hash and closes any live connection authenticated with it; the client's next request gets 401.
 - System audio is captured (WASAPI loopback of the default playback device) only while the operator has sharing enabled **and** at least one paired, connected client is listening. Audio goes only to authenticated sessions over the same connection as the screen; it is never recorded or written to disk by RiftDesk.
 - The host never creates or uses a virtual Xbox/gamepad device.

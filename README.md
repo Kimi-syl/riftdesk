@@ -41,6 +41,8 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 | Host | Real mouse input: absolute pointer, relative mouse-look (`moveRel`), left/right/middle buttons, wheel | [x] |
 | Host | Hard auto-release: socket close, abort, timeout, pause, disconnect-all, shutdown all release every held key/button | [x] |
 | Host | Pairing: 6-digit PIN (5 min, rotates), 10-token cap, SHA-256-hashed tokens persisted, per-IP brute-force lockout | [x] |
+| Host | Paired-devices dialog: lists every paired device (name, paired date, last seen, connected status), revoke one device or revoke all; revoking immediately disconnects that device | [x] |
+| Host | Tray icon: closing the window hides to the system tray while the host keeps serving; tray menu (Open, Copy link, New PIN, Disconnect all, Paired devices, Start with Windows, Exit); single-instance UI | [x] |
 | Host | TLS via PFX (`--tls-cert` / `--tls-password`) -> HTTPS + WSS | [x] |
 | Host | Native Tailscale integration: detects the installed tailnet, publishes via Tailscale Serve HTTPS, shows the tailnet URL/QR, and never enables public Funnel | [x] |
 | Web client | Boot/connect screen: same-origin auto-detect, remote host form, recent hosts, friendly errors | [x] |
@@ -57,7 +59,7 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 | Mobile shells | Capacitor 9 Android + iOS projects (`com.riftdesk.app`, webDir `../client/dist`), cleartext/ATS for LAN HTTP, dark background, both orientations | [x] signed Android APK + unsigned iOS IPA built in GitHub Actions; installing on iPhone requires Apple signing |
 | Tooling | `scripts/build.ps1` one-command release build (client + tests + self-contained single-file host + zip) | [x] |
 | Tooling | `scripts/run-host.ps1`, `scripts/dev.ps1` | [x] |
-| Not in 0.1.0 | File transfer, clipboard sync, microphone upload, gamepad emulation, cloud relay, view-only role, per-device revoke UI, auto-update | [ ] |
+| Not in 0.1.0 | File transfer, clipboard sync, microphone upload, gamepad emulation, cloud relay, view-only role, auto-update | [ ] |
 
 ---
 
@@ -217,10 +219,10 @@ https://<machine>.<tailnet>.ts.net:47843
 - **Token:** 32 random bytes (base64url, 43 chars), returned once to the client and stored there. The host stores only its SHA-256 hash in `%LOCALAPPDATA%\RiftDesk\state.json`. At most **10** tokens; pairing an 11th evicts the oldest.
 - **Brute-force guard:** 5 failed PIN attempts from one IP within 60 s locks that IP out for 60 s.
 - **What a token grants:** screen view and full keyboard/mouse control, unless the host operator has turned remote input off. Treat tokens like passwords.
-- **Host operator controls:** pause remote input (releases every held key/button and tells clients), New PIN, Disconnect all, Quit. Closing the host releases all input.
+- **Host operator controls:** pause remote input (releases every held key/button and tells clients), New PIN, Disconnect all, Paired devices (per-device revoke / revoke all), system audio on/off, and Quit. Closing the window hides the host to the system tray; Exit from the tray menu quits and releases all input.
 - **LAN HTTP by default:** traffic is **not encrypted** on your local network. For untrusted networks use host TLS (`--tls-cert`), a trusted TLS reverse proxy, or Tailscale - see [docs/DEPLOY.md](docs/DEPLOY.md) and [docs/SECURITY.md](docs/SECURITY.md).
 - **Never expose port 47800 directly to the internet.** Tailscale Funnel or router port-forwarding without TLS + an auth layer is not supported.
-- **To revoke all devices:** Disconnect all in the host UI, close the host, delete `%LOCALAPPDATA%\RiftDesk\state.json` (or the `--data-dir` `state.json`), restart. Client-side, use **Forget this device**.
+- **To revoke one device:** open **Paired (N)** in the host window (or the tray menu's **Paired devices…**) and click **Revoke selected**. The device is disconnected immediately, its token is removed from `state.json`, and it must pair again with a fresh PIN. **Revoke all** removes every stored token and disconnects all devices - no need to delete `state.json` or restart. Client-side, use **Forget this device**.
 
 The full threat model and operator guidance live in [docs/SECURITY.md](docs/SECURITY.md).
 
@@ -421,11 +423,11 @@ Honest list for 0.1.0:
 - **LAN HTTP is unencrypted by default.** Use `--tls-cert`, a TLS reverse proxy, or Tailscale on untrusted networks. Self-signed certificates trigger browser warnings and can prevent PWA installation / service-worker registration.
 - **Browser security context:** the PWA / service worker / fullscreen / pointer lock need a secure context. `http://localhost` is a secure context, but `http://<lan-ip>:47800` is not - on phones, install the PWA from HTTPS (Tailscale Serve / reverse proxy / host TLS with a trusted cert) if you need those features. The core session (screen + overlay + touch input) works over plain LAN HTTP in any modern browser.
 - **iOS local network permission:** the first connection to a LAN host triggers the iOS "Local Network" prompt; denying it makes the host unreachable.
-- **Tokens are bearer credentials.** Anyone with a device that holds a token has full control while remote input is enabled. There is no view-only role and no per-device revoke UI yet - Disconnect all + deleting `state.json` revokes everything. (Per-device management is planned; see the roadmap in the next release notes.)
+- **Tokens are bearer credentials.** Anyone with a device that holds a token has full control while remote input is enabled. There is no view-only role yet. Revoke individual devices or all devices from the host's **Paired devices** dialog (revoking disconnects that device immediately); on the client, **Forget this device** removes the local token.
 - **PIN guessing is only slowed, not prevented** (per-IP rate limit + 5-minute rotation).
 - **One display at a time** (default primary; `--display` selects another).
 - **Performance depends on the LAN** (JPEG frames over WebSocket; defaults 12 fps / quality 60; adjust `--fps`/`--quality`). No hardware encoding.
-- **No auto-update, installer, tray icon, or Windows service.** The release is a portable folder/zip.
+- **No auto-update, installer, or Windows service.** The release is a portable folder/zip. Closing the host window hides it to the system tray so the host keeps serving; right-click the tray icon to reopen, copy the link, rotate the PIN, manage paired devices, enable **Start with Windows**, or exit. UI mode is single-instance (launching a second copy just points you to the tray).
 - **Host requires Windows** (Win32 `SendInput` + GDI capture). The client is cross-platform.
 - **Screen capture needs an active, unlocked desktop session.** Capture uses GDI `BitBlt` in the logged-in user's session; when the Windows session is locked, signed out, or disconnected (for example an RDP session in `Disc` state), frames stop and the client shows "Waiting for the host's screen..." while input/pairing still work. Keep the host PC's console session active and unlocked.
 

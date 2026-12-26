@@ -33,14 +33,20 @@ internal sealed class MainForm : Form
     private bool _restarting;
     private bool _suppressToggle;
     private bool _suppressAudioToggle;
+    private bool _exitRequested;
+    private bool _trayHintShown;
     private DateTime _copyResetAt;
     private string _qrUrl = string.Empty;
+    private NotifyIcon _tray = null!;
+    private ContextMenuStrip _trayMenu = null!;
+    private ToolStripMenuItem _trayStartup = null!;
 
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 250 };
 
     private RDButton _btnCopy = null!;
     private RDButton _btnNewPin = null!;
     private RDButton _btnDisconnect = null!;
+    private RDButton _btnDevices = null!;
     private RDButton _btnApply = null!;
     private RDButton _btnDisplay = null!;
     private RDButton _btnOpen = null!;
@@ -75,6 +81,7 @@ internal sealed class MainForm : Form
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { /* default icon */ }
 
         BuildControls();
+        BuildTray();
         _timer.Tick += (_, _) => UpdateUi();
     }
 
@@ -94,13 +101,14 @@ internal sealed class MainForm : Form
     {
         _btnCopy = AddButton("Copy", ButtonStyle.Secondary, "\uE8C8", new Rectangle(436, 296, 84, 40), () => CopyUrl());
         _btnNewPin = AddButton("New PIN", ButtonStyle.Secondary, "\uE72C", new Rectangle(40, 450, 124, 34), NewPin);
+        _btnDevices = AddButton("Paired (0)", ButtonStyle.Secondary, "\uE77B", new Rectangle(248, 200, 124, 34), OpenDevicesDialog);
         _btnDisconnect = AddButton("Disconnect all", ButtonStyle.Danger, "\uE8CD", new Rectangle(380, 200, 140, 34), () => _ = DisconnectAllAsync());
         _btnApply = AddButton("Apply", ButtonStyle.Secondary, "\uE73E", new Rectangle(436, 766, 84, 32), () => _ = ApplyAsync());
         _btnDisplay = AddButton(DisplayLabel(), ButtonStyle.Secondary, string.Empty, new Rectangle(296, 766, 132, 32), CycleDisplay);
         _btnDisplay.Font = Theme.Small;
         _btnOpen = AddButton("Open web client", ButtonStyle.Primary, "\uE774", new Rectangle(22, 860, 156, 36), OpenWebClient);
         _btnOpen.Backdrop = Theme.Bg;
-        _btnQuit = AddButton("Quit", ButtonStyle.Danger, "\uE7E8", new Rectangle(442, 860, 96, 36), Close);
+        _btnQuit = AddButton("Quit", ButtonStyle.Danger, "\uE7E8", new Rectangle(442, 860, 96, 36), ExitFromTray);
         _btnQuit.Backdrop = Theme.Bg;
         _btnTailscale = AddButton("Retry Tailscale", ButtonStyle.Secondary, "\uE72C", new Rectangle(342, 554, 174, 34), () => _ = RetryTailscaleAsync());
 
@@ -153,6 +161,7 @@ internal sealed class MainForm : Form
         _btnCopy.Enabled = enabled;
         _btnNewPin.Enabled = enabled;
         _btnDisconnect.Enabled = enabled;
+        _btnDevices.Enabled = enabled;
         _btnApply.Enabled = enabled;
         _btnOpen.Enabled = enabled;
         _btnTailscale.Enabled = enabled;
@@ -188,6 +197,25 @@ internal sealed class MainForm : Form
 
     protected override async void OnFormClosing(FormClosingEventArgs e)
     {
+        // The window's close button minimizes to the tray so the host keeps serving; Quit / tray Exit really exits.
+        if (!_exitRequested && !_closing && e.CloseReason == CloseReason.UserClosing && _server != null)
+        {
+            e.Cancel = true;
+            base.OnFormClosing(e);
+            Hide();
+            if (!_trayHintShown)
+            {
+                _trayHintShown = true;
+                try
+                {
+                    _tray.ShowBalloonTip(2500, "RiftDesk is still running",
+                        "The host keeps sharing in the system tray. Right-click the tray icon to exit.", ToolTipIcon.Info);
+                }
+                catch { /* notifications disabled */ }
+            }
+            return;
+        }
+
         if (_closing || _server == null)
         {
             base.OnFormClosing(e);
@@ -213,6 +241,8 @@ internal sealed class MainForm : Form
     {
         _timer.Stop();
         _timer.Dispose();
+        try { _tray.Visible = false; _tray.Dispose(); } catch { /* ignore */ }
+        try { _trayMenu.Dispose(); } catch { /* ignore */ }
         var s = _server;
         _server = null;
         if (s != null)
@@ -392,6 +422,106 @@ internal sealed class MainForm : Form
         }
     }
 
+    // ---------------------------------------------------------------- tray & paired devices
+
+    private void BuildTray()
+    {
+        _trayMenu = new ContextMenuStrip();
+        _trayMenu.Items.Add("Open RiftDesk", null, (_, _) => RestoreFromTray());
+        _trayMenu.Items.Add(new ToolStripSeparator());
+        _trayMenu.Items.Add("Copy link", null, (_, _) => CopyUrl());
+        _trayMenu.Items.Add("New PIN", null, (_, _) => NewPin());
+        _trayMenu.Items.Add("Disconnect all", null, (_, _) => _ = DisconnectAllAsync());
+        _trayMenu.Items.Add("Paired devices\u2026", null, (_, _) => { RestoreFromTray(); OpenDevicesDialog(); });
+        _trayMenu.Items.Add(new ToolStripSeparator());
+        _trayStartup = new ToolStripMenuItem("Start with Windows");
+        _trayStartup.Click += (_, _) => ToggleStartWithWindows();
+        _trayMenu.Items.Add(_trayStartup);
+        _trayMenu.Items.Add(new ToolStripSeparator());
+        _trayMenu.Items.Add("Exit RiftDesk", null, (_, _) => ExitFromTray());
+        _trayMenu.Opening += (_, _) =>
+        {
+            _trayStartup.Checked = IsStartWithWindowsEnabled();
+            var ready = _server != null && !_restarting;
+            foreach (ToolStripItem item in _trayMenu.Items)
+            {
+                if (item is not ToolStripMenuItem mi) continue;
+                if (mi.Text is "Open RiftDesk" or "Exit RiftDesk") { mi.Enabled = true; continue; }
+                mi.Enabled = ready;
+            }
+        };
+
+        _tray = new NotifyIcon
+        {
+            Icon = Icon ?? SystemIcons.Application,
+            Text = "RiftDesk",
+            ContextMenuStrip = _trayMenu,
+            Visible = true,
+        };
+        _tray.DoubleClick += (_, _) => RestoreFromTray();
+    }
+
+    private void RestoreFromTray()
+    {
+        try
+        {
+            if (!Visible) Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            BringToFront();
+        }
+        catch { /* ignore */ }
+    }
+
+    private void ExitFromTray()
+    {
+        _exitRequested = true;
+        Close();
+    }
+
+    private void OpenDevicesDialog()
+    {
+        var s = _server;
+        if (s == null) return;
+        using var dlg = new PairedDevicesForm(s);
+        dlg.ShowDialog(this);
+        UpdateUi();
+    }
+
+    private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunValueName = "RiftDesk";
+
+    private static bool IsStartWithWindowsEnabled()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKeyPath);
+            return key?.GetValue(RunValueName) is string value && value.Length > 0;
+        }
+        catch { return false; }
+    }
+
+    private void ToggleStartWithWindows()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKeyPath);
+            if (IsStartWithWindowsEnabled())
+            {
+                key.DeleteValue(RunValueName, throwOnMissingValue: false);
+            }
+            else
+            {
+                var exe = Environment.ProcessPath ?? Application.ExecutablePath;
+                key.SetValue(RunValueName, "\"" + exe + "\"", Microsoft.Win32.RegistryValueKind.String);
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Could not update the Windows startup setting:\n\n" + ex.Message, "RiftDesk", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     private void UpdateQr()
     {
         var url = PrimaryUrl;
@@ -442,7 +572,23 @@ internal sealed class MainForm : Form
             _btnNewPin.Enabled = ready && !s.Pairing.IsFixedPin;
             _btnCopy.Enabled = ready && PrimaryUrl.Length > 0;
             _btnDisconnect.Enabled = ready && s.Clients.Count > 0;
+            _btnDevices.Enabled = ready;
+            var pairedLabel = "Paired (" + s.Pairing.DeviceCount.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
+            if (_btnDevices.Text != pairedLabel)
+            {
+                _btnDevices.Text = pairedLabel;
+                _btnDevices.Invalidate();
+            }
         }
+        try
+        {
+            var trayText = s == null
+                ? "RiftDesk \u2014 starting\u2026"
+                : $"RiftDesk \u2014 {s.Clients.Count} connected \u00b7 {s.Pairing.DeviceCount} paired";
+            if (trayText.Length > 63) trayText = trayText[..63];
+            if (_tray != null && _tray.Text != trayText) _tray.Text = trayText;
+        }
+        catch { /* tray unavailable */ }
         if (_copyResetAt != default && DateTime.UtcNow >= _copyResetAt)
         {
             _copyResetAt = default;

@@ -103,7 +103,8 @@ WinForms UI (dark, polished, ~520?700, DPI-aware, fixed or resizable):
 - Status card: "Waiting for a device" / "1 device connected", list of connected clients (name + short address + connected duration), Disconnect all.
 - Connection card: primary LAN URL with a Copy button, big 6-digit PIN with countdown/expiry hint, "New PIN" button, QR code of the primary URL (optional but desired; `QRCoder` NuGet is acceptable).
 - Controls: toggle "Allow remote keyboard & mouse" (default ON; turning off releases all input and notifies clients), FPS/quality controls if cheap (restarting streamer is fine), display selector (optional), "Open web client" button, Quit. Closing the window stops the host and releases input (or minimizes to tray; keep it simple: closing exits).
-- Start server in the background; show clear errors if the port is in use / webroot missing. Single instance is not required.
+- Host window: "Paired (N)" opens the paired-devices dialog (revoke selected / revoke all); closing the window hides to the tray; tray menu offers Open, Copy link, New PIN, Disconnect all, Paired devices, Start with Windows (`HKCU\...\Run` value `RiftDesk`), Exit. UI mode is single-instance via a named mutex.
+- Start server in the background; show clear errors if the port is in use / webroot missing.
 - No console window in UI mode. If using `OutputType=WinExe`, headless/QA must still work via `--ready-file` (stdout optional). `dotnet run` in headless can print via attached console; not required for QA.
 
 ### QA Input Probe - `host/RiftDesk.InputProbe`

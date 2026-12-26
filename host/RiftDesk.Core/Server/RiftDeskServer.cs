@@ -27,7 +27,7 @@ using RiftDesk.Core.Tailscale;
 namespace RiftDesk.Core.Server;
 
 /// <summary>A connected (authenticated) client as shown to the host operator.</summary>
-public sealed record ClientInfo(string Id, string ClientName, string RemoteAddress, DateTimeOffset ConnectedAt);
+public sealed record ClientInfo(string Id, string DeviceId, string ClientName, string RemoteAddress, DateTimeOffset ConnectedAt);
 
 /// <summary>
 /// The RiftDesk host server: Kestrel (webroot + /api + /ws), pairing, refcounted input, GDI capture and
@@ -170,7 +170,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
         get
         {
             lock (_clientGate)
-                return _clients.Values.Select(c => new ClientInfo(c.Id, c.ClientName, c.RemoteAddress, c.ConnectedAt)).ToList();
+                return _clients.Values.Select(c => new ClientInfo(c.Id, c.DeviceId, c.ClientName, c.RemoteAddress, c.ConnectedAt)).ToList();
         }
     }
 
@@ -299,6 +299,46 @@ public sealed class RiftDeskServer : IAsyncDisposable
         try
         {
             await Task.WhenAll(clients.Select(c => CloseConnectionAsync(c, WebSocketCloseStatus.NormalClosure, "Disconnected by host")))
+                .WaitAsync(TimeSpan.FromSeconds(_options.CloseGrace.TotalSeconds + 2)).ConfigureAwait(false);
+        }
+        catch { /* best effort */ }
+    }
+
+    /// <summary>
+    /// Revokes one paired device and closes every live connection authenticated with that token.
+    /// The device must pair again with a fresh PIN. Returns false when the id is unknown.
+    /// </summary>
+    public async Task<bool> RevokeDeviceAsync(string deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId)) return false;
+        if (!_pairing.RevokeToken(deviceId)) return false;
+        await CloseDeviceConnectionsAsync(deviceId, "Device revoked").ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>Revokes every paired device and closes all live connections. Returns how many tokens were removed.</summary>
+    public async Task<int> RevokeAllDevicesAsync()
+    {
+        var removed = _pairing.RevokeAll();
+        var clients = SnapshotClients();
+        if (clients.Count == 0) return removed;
+        _arbiter.ReleaseAll();
+        try
+        {
+            await Task.WhenAll(clients.Select(c => CloseConnectionAsync(c, WebSocketCloseStatus.NormalClosure, "Paired devices revoked")))
+                .WaitAsync(TimeSpan.FromSeconds(_options.CloseGrace.TotalSeconds + 2)).ConfigureAwait(false);
+        }
+        catch { /* best effort */ }
+        return removed;
+    }
+
+    private async Task CloseDeviceConnectionsAsync(string deviceId, string description)
+    {
+        var matching = SnapshotClients().Where(c => string.Equals(c.DeviceId, deviceId, StringComparison.Ordinal)).ToList();
+        if (matching.Count == 0) return;
+        try
+        {
+            await Task.WhenAll(matching.Select(c => CloseConnectionAsync(c, WebSocketCloseStatus.NormalClosure, description)))
                 .WaitAsync(TimeSpan.FromSeconds(_options.CloseGrace.TotalSeconds + 2)).ConfigureAwait(false);
         }
         catch { /* best effort */ }
@@ -883,7 +923,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
 
         var id = "c-" + Interlocked.Increment(ref _nextClientNumber).ToString(System.Globalization.CultureInfo.InvariantCulture);
         var remote = NormalizeRemoteIp(ctx.Connection.RemoteIpAddress) ?? "unknown";
-        var conn = new Connection(id, device.ClientName, remote, socket);
+        var conn = new Connection(id, device.Id, device.ClientName, remote, socket);
         AddClient(conn);
         try
         {
@@ -1821,9 +1861,10 @@ public sealed class RiftDeskServer : IAsyncDisposable
 
     private sealed class Connection
     {
-        public Connection(string id, string clientName, string remoteAddress, WebSocket socket)
+        public Connection(string id, string deviceId, string clientName, string remoteAddress, WebSocket socket)
         {
             Id = id;
+            DeviceId = deviceId;
             ClientName = clientName;
             RemoteAddress = remoteAddress;
             Socket = socket;
@@ -1832,6 +1873,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
         }
 
         public string Id { get; }
+        public string DeviceId { get; }
         public string ClientName { get; }
         public string RemoteAddress { get; }
         public WebSocket Socket { get; }

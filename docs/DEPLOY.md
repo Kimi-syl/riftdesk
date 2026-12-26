@@ -304,7 +304,9 @@ RiftDesk's automatic Serve integration explicitly refuses a port with Funnel ena
 | Kick everyone immediately | Host UI -> **Disconnect all**. Every held key/button is released and sockets close. |
 | Pause remote input (keep viewing) | Host UI -> **Allow remote keyboard & mouse** off. Held input is released and clients are told; viewing continues. |
 | Forget a device (client side) | Client -> **Forget this device** (clears the stored token for that host). |
-| Revoke **all** devices | Disconnect all -> Quit the host -> delete `%LOCALAPPDATA%\RiftDesk\state.json` (or `<data-dir>\state.json`) -> start the host again. All old tokens become invalid. |
+| Revoke one device | Host UI -> **Paired (N)** -> select the device -> **Revoke selected** (or tray -> **Paired devices…**). It is disconnected immediately and must pair again with a new PIN. |
+| Revoke **all** devices | Host UI -> **Paired (N)** -> **Revoke all** (disconnects everyone and clears stored tokens). Deleting `%LOCALAPPDATA%\RiftDesk\state.json` after quitting the host still works too. |
+| Run in the background | Close the host window (it hides to the system tray and keeps serving); double-click the tray icon to reopen, or use the tray menu (Copy link, New PIN, Disconnect all, Paired devices, Start with Windows, Exit). |
 | Check tokens on disk | `state.json` contains device names and **SHA-256 hashes** only - never raw tokens or PINs. |
 
 Operational tips:
@@ -327,7 +329,7 @@ Operational tips:
 
 **Update:** stop the host, replace the extracted folder with the new `RiftDesk-Host-win-x64` contents (keep your own data folder if you used a custom `--data-dir`). Paired devices keep working because tokens live in the data dir, not the app folder - unless the release notes say the state format changed. Restart the host.
 
-**Uninstall:** quit the host, delete the extracted folder, delete `%LOCALAPPDATA%\RiftDesk` (this revokes all tokens), remove the firewall rule, and remove the certificate if you installed one. Nothing is written to the registry, no service is installed, no driver is loaded.
+**Uninstall:** exit RiftDesk from the tray menu (or Quit), delete the extracted folder, delete `%LOCALAPPDATA%\RiftDesk` (this revokes all tokens), remove the firewall rule, and remove the certificate if you installed one. If you enabled **Start with Windows**, turn it off from the tray menu first (it only adds an `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value named `RiftDesk`). Nothing else is written to the registry, no service is installed, no driver is loaded.
 
 ---
 
@@ -358,7 +360,7 @@ RiftDesk 0.1.0 is designed for a **trusted local network** or a **private overla
 - **Do not** create a router port-forward for 47800.
 - **Do not** use `tailscale funnel` or any public tunnel to expose the host unless you add your own authentication layer in front and understand the risk.
 - **Do not** run the host on public Wi-Fi (coffee shop, hotel, conference) without TLS + network isolation.
-- On a shared/roommate LAN, remember that anyone who can reach port 47800 can attempt to pair; the PIN + rate limit are the only barrier. Pause input or quit the host when you are not using it, and revoke all tokens (delete `state.json`) if you suspect a device is compromised.
+- On a shared/roommate LAN, remember that anyone who can reach port 47800 can attempt to pair; the PIN + rate limit are the only barrier. Pause input or quit the host when you are not using it, and revoke devices from **Paired (N)** (or delete `state.json`) if you suspect a device is compromised.
 - A paired device can do anything you could do at the keyboard: open files, run programs, change settings. Watch the host's connected-client list; **Disconnect all** is one click.
 
 For the full threat model see [docs/SECURITY.md](SECURITY.md). For native app builds see [docs/MOBILE.md](MOBILE.md).

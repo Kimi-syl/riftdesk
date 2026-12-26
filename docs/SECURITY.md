@@ -31,10 +31,11 @@ The host window is the authority. It can:
 - Pause remote keyboard & mouse. This releases every held key/button immediately, ignores further input, and tells clients; viewing continues.
 - Share or stop sharing system audio (on by default): turning it off stops WASAPI loopback capture immediately and closes every `/ws/audio` listener; clients are notified on their session socket.
 - Generate a new PIN.
+- Manage paired devices: per-device revoke and revoke all immediately disconnect the affected device(s) and delete their token hashes; the device must pair again with a fresh PIN.
 - Disconnect all clients. Every held key/button is released and sockets are closed.
-- Quit the host. Shutdown releases all input before exiting.
+- Quit the host (window Quit button or tray → Exit). Shutdown releases all input before exiting. Closing the window hides it to the system tray instead of quitting.
 
-The host does not support a view-only client or per-client permissions in 0.1.0. Anyone with a token has full control while input is enabled.
+The host does not support a view-only client or per-client permissions yet. Anyone with a token has full control while input is enabled.
 
 ## Safety of synthetic input
 
@@ -54,7 +55,7 @@ The host does not support a view-only client or per-client permissions in 0.1.0.
 ## Known limitations / future work
 
 - Encrypt-by-default with automatic certificates or a relay is not implemented.
-- Per-device revocation UI and view-only tokens are not implemented (disconnect-all + deleting `state.json` works).
+- View-only tokens are not implemented (a token grants control while input is enabled).
 - No application-level message signing; transport security depends on TLS or the trusted LAN.
 - PIN entry is rate-limited per IP only; distributed guessing across many IPs is not mitigated beyond PIN rotation.
 - WebSocket token in query string is a pragmatic browser limitation; use TLS to protect it in transit.
