@@ -1,6 +1,6 @@
 # RiftDesk Wire Protocol v1
 
-Status: **frozen for 0.1.0**. The Windows host (`host/RiftDesk.Core`) and every client must follow this document. Any change requires updating this file first.
+Status: **v1** (additive, backward-compatible). The Windows host (`host/RiftDesk.Core`) and every client must follow this document. Any change requires updating this file first. Additive features (such as the `/ws/audio` channel below) are optional for older hosts/clients and are negotiated via `welcome`.
 
 RiftDesk is LAN-first. The host serves the web client itself, so the same origin is used for HTTP, WebSocket, and static assets. Native Capacitor builds talk to the same HTTP/WebSocket API from `http://localhost` / `capacitor://localhost`, so all `/api/*` responses include permissive CORS headers.
 
@@ -70,11 +70,12 @@ Success `200`:
   "hostName": "DESKTOP-ABC",
   "version": "0.1.0",
   "display": { "width": 1920, "height": 1080 },
-  "inputEnabled": true
+  "inputEnabled": true,
+  "audio": true
 }
 ```
 
-Invalid/revoked token: `401 { "error": "unauthorized" }`.
+Invalid/revoked token: `401 { "error": "unauthorized" }`. `audio` reports whether the host is currently sharing system audio on `/ws/audio`.
 
 ### CORS
 
@@ -109,23 +110,26 @@ Immediately after the upgrade the host sends `welcome`:
   "display": { "width": 1920, "height": 1080 },
   "stream": { "fps": 12, "quality": 60 },
   "inputEnabled": true,
+  "audio": true,
   "clientId": "c-3"
 }
 ```
 
-`display` is the captured display's physical pixel size. All absolute mouse coordinates are relative to this display.
+`display` is the captured display's physical pixel size. All absolute mouse coordinates are relative to this display. `audio` is `true` when the host operator has system audio sharing enabled (older hosts omit it; clients treat omission as `true` and handle `/ws/audio` failures gracefully).
 
 Other server messages:
 
 ```json
 { "type": "pong", "t": 1730000000123 }
 { "type": "input", "enabled": false }
+{ "type": "audio", "enabled": false }
 { "type": "error", "code": "bad_message", "message": "..." }
 { "type": "serverShutdown" }
 ```
 
 - `pong` echoes the client's `t` value.
 - `input` is pushed whenever the host operator enables/disables remote input. When `enabled` is `false`, all held remote keys/buttons have already been released and further key/mouse input is ignored. `releaseAll` and `ping` still work.
+- `audio` is pushed on every session socket whenever the host operator turns system audio sharing on/off. When `false`, existing `/ws/audio` listeners are closed and clients must stop reconnecting until it becomes `true` again.
 - `serverShutdown` is best-effort before the host closes sockets with code `1012`.
 
 ### 2.2 Screen frames (server -> client, binary)
@@ -240,6 +244,28 @@ This is a hard safety requirement and is enforced on the **host**, independently
 
 Auth failures are rejected at the HTTP upgrade with 401, not with a WebSocket close code.
 
+### 2.6 System audio channel (`/ws/audio`)
+
+System audio travels on its own WebSocket so continuous sound never competes with screen-frame acks or input on `/ws`:
+
+```
+ws://<host>:47800/ws/audio?token=<urlencoded token>
+```
+
+- Authentication is identical to `/ws` (query `token` or `Authorization: Bearer`). Invalid/revoked tokens get HTTP **401**. The upgrade is rejected with **503** (`audio_disabled` / `shutting_down`) when the host is not sharing audio or is stopping.
+- **Lazy capture:** the host starts Windows WASAPI loopback capture of the default playback device when the first audio listener connects, and stops it when the last listener disconnects or the host operator turns audio sharing off. Capture failure (for example no playback device) is reported on the socket, never to `/ws`.
+- **First message (text):** `audioHello` advertises the stream format:
+
+```json
+{ "type": "audioHello", "sampleRate": 48000, "channels": 2, "bitsPerSample": 16, "chunkMs": 20, "format": "s16le" }
+```
+
+- **Then (binary):** every binary message is one chunk of raw **interleaved stereo signed 16-bit little-endian PCM** at `sampleRate` (the device mix rate, typically 48000 or 44100 Hz), with no header. Chunks are ~`chunkMs` (20 ms) long; 48000 Hz stereo is ~3.8 KB per chunk (~1.5 Mbit/s). The client schedules chunks through Web Audio (60 ms jitter-buffer lead recommended).
+- **Backpressure:** each listener has a bounded queue of 8 chunks (~160 ms). When a listener falls behind, the host drops the oldest queued chunks instead of buffering latency. Clients never send messages on this socket.
+- **Errors:** if capture cannot start or stops unexpectedly (device unplugged, etc.), the host sends `{ "type": "audioError", "message": "..." }` and closes the socket normally (1000). The client may retry later.
+- Audio is **receive-only**; the client has no microphone upload and no audio input message exists.
+- Turning sharing off on the host closes every audio listener with **1000** and pushes `{ "type": "audio", "enabled": false }` on each `/ws` session socket.
+
 ## 3. Supported key codes
 
 The host maps physical `KeyboardEvent.code` values. The authoritative table lives in `host/RiftDesk.Core/Input/KeyMap.cs`. Required coverage for 0.1.0:
@@ -259,6 +285,7 @@ The web client is local-first. It never sends layout data to the host. Suggested
 - `riftdesk.token.<normalizedOrigin>` - pairing token.
 - `riftdesk.layouts.v1` - `{ "activeLayoutId": "...", "layouts": [ ... ] }`.
 - `riftdesk.overlay.enabled`, `riftdesk.sensitivity`, `riftdesk.recentHosts`.
+- `riftdesk.audio.enabled` (default `true`), `riftdesk.audio.volume` (`0..1`, default `0.8`), `riftdesk.keepAwake` (default `true`).
 
 Layout JSON is versioned and validated on import. Coordinates are percentages of the overlay viewport (0-100).
 
@@ -267,5 +294,6 @@ Layout JSON is versioned and validated on import. Coordinates are percentages of
 - Pairing proves the user can see the host screen (6-digit PIN shown only on the host UI).
 - Possession of a pairing token grants screen view and (unless the host operator has disabled remote input) full keyboard/mouse control. Treat tokens like passwords.
 - LAN HTTP/WS is unencrypted by default for zero-configuration use. For untrusted networks use `--tls-cert` (PFX) on the host, or put the host behind a trusted TLS reverse proxy / Tailscale Serve. See `docs/SECURITY.md`.
-- The host UI shows connected clients, lets the operator pause remote input, regenerate the PIN, and disconnect active clients. Revoking all stored tokens is done by closing the host and deleting `state.json` (see `docs/DEPLOY.md`).
+- The host UI shows connected clients, lets the operator pause remote input, regenerate the PIN, disconnect active clients and toggle system audio sharing. Revoking all stored tokens is done by closing the host and deleting `state.json` (see `docs/DEPLOY.md`).
+- System audio is captured (WASAPI loopback of the default playback device) only while the operator has sharing enabled **and** at least one paired, connected client is listening. Audio goes only to authenticated sessions over the same connection as the screen; it is never recorded or written to disk by RiftDesk.
 - The host never creates or uses a virtual Xbox/gamepad device.

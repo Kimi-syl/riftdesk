@@ -46,6 +46,7 @@ export interface ConnectionCallbacks {
   onWelcome?: (msg: WelcomeMessage) => void;
   onFrame?: (frame: ParsedFrame, buffer: ArrayBuffer) => void;
   onInputEnabled?: (enabled: boolean) => void;
+  onAudioEnabled?: (enabled: boolean) => void;
   onHostError?: (code: string | undefined, message: string | undefined) => void;
   onServerShutdown?: () => void;
   onLatency?: (rttMs: number) => void;
@@ -308,6 +309,9 @@ export class HostConnection {
       }
       case 'input':
         this.opts.callbacks.onInputEnabled?.(msg.enabled);
+        break;
+      case 'audio':
+        this.opts.callbacks.onAudioEnabled?.(msg.enabled);
         break;
       case 'error':
         this.opts.callbacks.onHostError?.(msg.code, msg.message);

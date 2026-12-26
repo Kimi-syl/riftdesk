@@ -16,6 +16,7 @@ internal sealed class HostArgs
     public int Quality { get; private set; } = 60;
     public int Display { get; private set; }
     public bool NoInput { get; private set; }
+    public bool Audio { get; private set; } = true;
     public bool Tailscale { get; private set; }
     public bool NoTailscale { get; private set; }
     public int TailscaleHttpsPort { get; private set; } = RiftDeskOptions.DefaultTailscaleHttpsPort;
@@ -44,6 +45,8 @@ internal sealed class HostArgs
           --quality <20-95>       JPEG quality, default 60
           --display <index>       display index to capture, default 0
           --no-input              start with remote keyboard/mouse disabled
+          --no-audio              do not share system audio (WASAPI loopback)
+          --audio                 share system audio (default)
           --tailscale             enable native Tailscale Serve integration in headless mode (UI mode is automatic)
           --no-tailscale          disable native Tailscale Serve integration
           --tailscale-https-port <port>  Tailnet HTTPS port, default 47843
@@ -87,6 +90,8 @@ internal sealed class HostArgs
             {
                 case "--headless": a.Headless = true; break;
                 case "--no-input": a.NoInput = true; break;
+                case "--no-audio": a.Audio = false; break;
+                case "--audio": a.Audio = true; break;
                 case "--tailscale": a.Tailscale = true; break;
                 case "--no-tailscale": a.NoTailscale = true; break;
                 case "--tailscale-https-port":
@@ -165,6 +170,7 @@ internal sealed class HostArgs
             JpegQuality = Quality,
             DisplayIndex = Display,
             InputEnabled = !NoInput,
+            AudioEnabled = Audio,
             FixedPin = Pin,
             TlsCertPath = TlsCert,
             TlsCertPassword = TlsPassword,

@@ -120,7 +120,14 @@ export interface WelcomeMessage {
   display: { width: number; height: number };
   stream?: { fps?: number; quality?: number };
   inputEnabled: boolean;
+  /** Whether the host currently shares system audio (defaults to true for older hosts). */
+  audio?: boolean;
   clientId?: string;
+}
+
+export interface AudioStateMessage {
+  type: 'audio';
+  enabled: boolean;
 }
 
 export interface PongMessage {
@@ -152,6 +159,7 @@ export type ServerMessage =
   | WelcomeMessage
   | PongMessage
   | InputEnabledMessage
+  | AudioStateMessage
   | ServerErrorMessage
   | ServerShutdownMessage
   | UnknownServerMessage;
@@ -187,6 +195,7 @@ export function parseServerMessage(text: string): ServerMessage | null {
         inputEnabled: obj.inputEnabled !== false,
         clientId: typeof obj.clientId === 'string' ? obj.clientId : undefined,
       };
+      if (typeof obj.audio === 'boolean') msg.audio = obj.audio;
       if (obj.stream && typeof obj.stream === 'object') {
         msg.stream = {
           fps: typeof streamRaw.fps === 'number' ? streamRaw.fps : undefined,
@@ -199,6 +208,8 @@ export function parseServerMessage(text: string): ServerMessage | null {
       return { type: 'pong', t: toFiniteNumber(obj.t, 0) };
     case 'input':
       return { type: 'input', enabled: obj.enabled === true };
+    case 'audio':
+      return { type: 'audio', enabled: obj.enabled === true };
     case 'error':
       return {
         type: 'error',

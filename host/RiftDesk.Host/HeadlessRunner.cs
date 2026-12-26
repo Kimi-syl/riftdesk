@@ -162,6 +162,7 @@ internal static class HeadlessRunner
         log.Line($"data dir: {options.DataDirectory}");
         log.Line($"stream: {options.Fps} fps, JPEG quality {options.JpegQuality}, display {options.DisplayIndex} ({server.Screen.DisplaySize.Width}x{server.Screen.DisplaySize.Height})");
         log.Line($"remote input: {(options.InputEnabled ? "enabled" : "disabled at start")}");
+        log.Line($"system audio: {(options.AudioEnabled ? "enabled (WASAPI loopback, starts when a client listens)" : "disabled")}");
         LogTailscale();
         log.Line($"ready file: {readyPath ?? "(none)"}");
         if (readyPath != null)
@@ -197,6 +198,24 @@ internal static class HeadlessRunner
                 LogTailscale();
             }
         }
+        var audioLogGate = new object();
+        void LogAudio()
+        {
+            if (!server.AudioEnabled) { log.Line("audio: disabled"); return; }
+            var err = server.LastAudioError;
+            log.Line(server.AudioCapturing
+                ? $"audio: capturing {server.AudioSampleRate} Hz stereo -> {server.AudioListenerCount} listener(s)"
+                : err != null ? "audio: unavailable · " + err : "audio: enabled, no listeners");
+        }
+        void OnAudioChanged()
+        {
+            lock (audioLogGate)
+            {
+                WriteReadyFile();
+                LogAudio();
+            }
+        }
+        server.AudioChanged += OnAudioChanged;
         server.Tailscale.Changed += OnTailscaleChanged;
         server.ClientsChanged += () => log.Line($"clients: {server.Clients.Count} connected");
         server.InputEnabledChanged += enabled => log.Line(enabled ? "remote input enabled" : "remote input disabled (all held keys/buttons released)");
@@ -251,6 +270,7 @@ internal static class HeadlessRunner
         finally
         {
             server.PairingChanged -= OnPairingChanged;
+            server.AudioChanged -= OnAudioChanged;
             server.Tailscale.Changed -= OnTailscaleChanged;
             if (readyPath != null)
             {
@@ -358,6 +378,17 @@ internal static class HeadlessRunner
             ["pinExpiresAt"] = server.Pairing.PinExpiresAt?.ToString("O", CultureInfo.InvariantCulture),
             ["pinLifetimeSeconds"] = 300,
             ["inputEnabled"] = server.InputEnabled,
+            ["audio"] = new Dictionary<string, object?>
+            {
+                ["enabled"] = server.AudioEnabled,
+                ["capturing"] = server.AudioCapturing,
+                ["listeners"] = server.AudioListenerCount,
+                ["sampleRate"] = server.AudioSampleRate,
+                ["channels"] = server.AudioChannels,
+                ["bitsPerSample"] = 16,
+                ["chunkMs"] = 20,
+                ["error"] = server.LastAudioError,
+            },
             ["fps"] = options.Fps,
             ["quality"] = options.JpegQuality,
             ["display"] = new Dictionary<string, object?> { ["width"] = display.Width, ["height"] = display.Height, ["index"] = options.DisplayIndex },

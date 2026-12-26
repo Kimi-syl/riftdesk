@@ -40,6 +40,7 @@ Rules: do not edit another owner's files; report issues to the owner or lead. Ke
 6. **Streaming**: binary frames with the 9-byte header; per-connection seq; at most one unacked frame at a time, 1000 ms ack timeout; capture loop runs only while an authenticated client is connected (or may run always, but must stop cleanly). Never let a slow client block other clients.
 7. **Connection lifecycle**: first message `welcome`; client heartbeat watchdog (close 4408 after 25 s without any client message); invalid token rejected with HTTP 401; on close/abort/timeout release all owned input immediately; `releaseAll`; host input toggle broadcasts `{type:"input",enabled}`; disconnect-all; graceful shutdown with `serverShutdown` + 1012 and a global input release. Release must happen even if the socket aborts without a close frame.
 8. **Thread safety & disposal**: no unobserved task exceptions; stop/dispose releases input, sockets, timers, GDI resources. Tests must be able to start and stop servers repeatedly on ephemeral ports.
+9. **System audio** (`IAudioSource` + `WasapiLoopbackAudioSource`): capture the default playback device via NAudio `WasapiLoopbackCapture`, convert any common mix format (float/int PCM, mono/multi-channel) to stereo 16-bit PCM at the device sample rate, and emit ~20 ms chunks. `/ws/audio` is a dedicated authenticated WebSocket with `audioHello`, raw PCM binary messages, bounded per-listener queues (drop oldest), `audioError`, lazy start on the first listener and stop on the last. Host toggle `SetAudioEnabled` broadcasts `{type:"audio",enabled}` on `/ws`; `--no-audio` disables. Tests inject `Func<IAudioSource>` and use `FakeAudioSource`.
 
 ### Core seams for tests
 
@@ -88,6 +89,7 @@ The same exe supports UI (default) and headless. Required CLI flags:
 --fps <int> --quality <int>
 --display <index>
 --no-input                 start with remote input disabled
+--audio / --no-audio       share PC system audio via WASAPI loopback (default on)
 --tls-cert <pfx> [--tls-password <pw>]
 --ready-file <path>        write {"url":"http://...","pin":"..."} atomically when listening (headless)
 --log-file <path>          optional log path

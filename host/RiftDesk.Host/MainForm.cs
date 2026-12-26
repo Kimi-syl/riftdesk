@@ -14,12 +14,12 @@ namespace RiftDesk.Host;
 /// </summary>
 internal sealed class MainForm : Form
 {
-    // Fixed 96-DPI layout (560 x 908). AutoScaleMode.None so the hand-placed coordinates stay exact.
-    private const int W = 560, H = 908;
+    // Fixed 96-DPI layout (560 x 932). AutoScaleMode.None so the hand-placed coordinates stay exact.
+    private const int W = 560, H = 932;
     private static readonly Rectangle CardDevices = new(22, 80, 516, 168);
     private static readonly Rectangle CardConnect = new(22, 260, 516, 252);
     private static readonly Rectangle CardTailscale = new(22, 524, 516, 112);
-    private static readonly Rectangle CardControls = new(22, 648, 516, 160);
+    private static readonly Rectangle CardControls = new(22, 648, 516, 196);
 
     private readonly HostArgs _args;
     private readonly RiftDeskOptions _baseOptions;
@@ -32,6 +32,7 @@ internal sealed class MainForm : Form
     private bool _stopInProgress;
     private bool _restarting;
     private bool _suppressToggle;
+    private bool _suppressAudioToggle;
     private DateTime _copyResetAt;
     private string _qrUrl = string.Empty;
 
@@ -46,6 +47,7 @@ internal sealed class MainForm : Form
     private RDButton _btnQuit = null!;
     private RDButton _btnTailscale = null!;
     private RDToggle _toggle = null!;
+    private RDToggle _toggleAudio = null!;
     private NumericUpDown _numFps = null!;
     private NumericUpDown _numQuality = null!;
     private QrView _qr = null!;
@@ -93,12 +95,12 @@ internal sealed class MainForm : Form
         _btnCopy = AddButton("Copy", ButtonStyle.Secondary, "\uE8C8", new Rectangle(436, 296, 84, 40), () => CopyUrl());
         _btnNewPin = AddButton("New PIN", ButtonStyle.Secondary, "\uE72C", new Rectangle(40, 450, 124, 34), NewPin);
         _btnDisconnect = AddButton("Disconnect all", ButtonStyle.Danger, "\uE8CD", new Rectangle(380, 200, 140, 34), () => _ = DisconnectAllAsync());
-        _btnApply = AddButton("Apply", ButtonStyle.Secondary, "\uE73E", new Rectangle(436, 728, 84, 32), () => _ = ApplyAsync());
-        _btnDisplay = AddButton(DisplayLabel(), ButtonStyle.Secondary, string.Empty, new Rectangle(296, 728, 132, 32), CycleDisplay);
+        _btnApply = AddButton("Apply", ButtonStyle.Secondary, "\uE73E", new Rectangle(436, 766, 84, 32), () => _ = ApplyAsync());
+        _btnDisplay = AddButton(DisplayLabel(), ButtonStyle.Secondary, string.Empty, new Rectangle(296, 766, 132, 32), CycleDisplay);
         _btnDisplay.Font = Theme.Small;
-        _btnOpen = AddButton("Open web client", ButtonStyle.Primary, "\uE774", new Rectangle(22, 824, 156, 36), OpenWebClient);
+        _btnOpen = AddButton("Open web client", ButtonStyle.Primary, "\uE774", new Rectangle(22, 860, 156, 36), OpenWebClient);
         _btnOpen.Backdrop = Theme.Bg;
-        _btnQuit = AddButton("Quit", ButtonStyle.Danger, "\uE7E8", new Rectangle(442, 824, 96, 36), Close);
+        _btnQuit = AddButton("Quit", ButtonStyle.Danger, "\uE7E8", new Rectangle(442, 860, 96, 36), Close);
         _btnQuit.Backdrop = Theme.Bg;
         _btnTailscale = AddButton("Retry Tailscale", ButtonStyle.Secondary, "\uE72C", new Rectangle(342, 554, 174, 34), () => _ = RetryTailscaleAsync());
 
@@ -106,8 +108,12 @@ internal sealed class MainForm : Form
         _toggle.CheckedChanged += (_, _) => OnToggleChanged();
         Controls.Add(_toggle);
 
-        _numFps = AddNumeric(2, 30, _baseOptions.Fps, new Rectangle(72, 732, 46, 24));
-        _numQuality = AddNumeric(20, 95, _baseOptions.JpegQuality, new Rectangle(184, 732, 46, 24));
+        _toggleAudio = new RDToggle { Location = new Point(474, 704), Enabled = false };
+        _toggleAudio.CheckedChanged += (_, _) => OnAudioToggleChanged();
+        Controls.Add(_toggleAudio);
+
+        _numFps = AddNumeric(2, 30, _baseOptions.Fps, new Rectangle(72, 772, 46, 24));
+        _numQuality = AddNumeric(20, 95, _baseOptions.JpegQuality, new Rectangle(184, 772, 46, 24));
 
         _qr = new QrView { Location = new Point(396, 348) };
         Controls.Add(_qr);
@@ -150,6 +156,7 @@ internal sealed class MainForm : Form
         _btnApply.Enabled = enabled;
         _btnOpen.Enabled = enabled;
         _btnTailscale.Enabled = enabled;
+        _toggleAudio.Enabled = enabled;
         _btnDisplay.Enabled = enabled && _displays.Count > 1;
     }
 
@@ -241,6 +248,7 @@ internal sealed class MainForm : Form
         server.ClientsChanged += OnServerChanged;
         server.PairingChanged += OnServerChanged;
         server.InputEnabledChanged += OnInputEnabledChanged;
+        server.AudioChanged += OnServerChanged;
         server.Tailscale.Changed += OnServerChanged;
         UpdateQr();
         UpdateUi();
@@ -301,6 +309,15 @@ internal sealed class MainForm : Form
         var s = _server;
         if (s == null) return;
         s.SetInputEnabled(_toggle.Checked);
+        UpdateUi();
+    }
+
+    private void OnAudioToggleChanged()
+    {
+        if (_suppressAudioToggle) return;
+        var s = _server;
+        if (s == null) return;
+        s.SetAudioEnabled(_toggleAudio.Checked);
         UpdateUi();
     }
 
@@ -414,6 +431,13 @@ internal sealed class MainForm : Form
                 _suppressToggle = true;
                 _toggle.Checked = on;
                 _suppressToggle = false;
+            }
+            var audioOn = s.AudioEnabled;
+            if (_toggleAudio.Checked != audioOn)
+            {
+                _suppressAudioToggle = true;
+                _toggleAudio.Checked = audioOn;
+                _suppressAudioToggle = false;
             }
             _btnNewPin.Enabled = ready && !s.Pairing.IsFixedPin;
             _btnCopy.Enabled = ready && PrimaryUrl.Length > 0;
@@ -678,25 +702,58 @@ internal sealed class MainForm : Form
         Draw.Text(g, "CONTROLS", Theme.Caps, Theme.Muted, 40, 663);
         Draw.Text(g, "Allow remote keyboard & mouse", Theme.Body, Theme.Text, 40, 664);
         Draw.Text(g, "When off, every held key and button is released immediately.", Theme.Small, Theme.Dim, 40, 690);
-        Draw.Divider(g, 40, 644, 590);
 
-        Draw.Text(g, "FPS", Theme.Small, Theme.Muted, 40, 737);
-        Draw.Text(g, "Quality", Theme.Small, Theme.Muted, 132, 737);
-        Draw.Text(g, "Display", Theme.Small, Theme.Muted, 244, 737);
+        var s = _server;
+        Draw.Text(g, "Share system audio", Theme.Body, Theme.Text, 40, 708);
+        string audioLine;
+        Color audioColor;
+        if (s == null)
+        {
+            audioLine = "Streams PC sound to paired devices when they turn sound on.";
+            audioColor = Theme.Dim;
+        }
+        else if (!s.AudioEnabled)
+        {
+            audioLine = "Off: devices cannot hear PC sound.";
+            audioColor = Theme.Dim;
+        }
+        else if (s.LastAudioError != null && !s.AudioCapturing)
+        {
+            audioLine = s.LastAudioError;
+            audioColor = Theme.Pink;
+        }
+        else if (s.AudioCapturing)
+        {
+            audioLine = $"Live · {s.AudioListenerCount} listener{(s.AudioListenerCount == 1 ? string.Empty : "s")} · {s.AudioSampleRate / 1000.0:0.#} kHz stereo";
+            audioColor = Theme.Lime;
+        }
+        else
+        {
+            audioLine = "Ready · WASAPI loopback starts when a device turns sound on.";
+            audioColor = Theme.Dim;
+        }
+        Draw.TextIn(g, audioLine, Theme.Small, audioColor, new Rectangle(40, 733, 482, 18),
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+        Draw.Divider(g, 40, 520, 760);
+
+        Draw.Text(g, "FPS", Theme.Small, Theme.Muted, 40, 777);
+        Draw.Text(g, "Quality", Theme.Small, Theme.Muted, 132, 777);
+        Draw.Text(g, "Display", Theme.Small, Theme.Muted, 244, 777);
 
         // Numeric wells (the NumericUpDown controls sit inside these rounded wells).
-        Draw.FillRound(g, new RectangleF(68, 728, 54, 32), 9f, Theme.Surface2);
-        Draw.StrokeRound(g, new RectangleF(68.5f, 728.5f, 53f, 31f), 9f, Theme.Border);
-        Draw.FillRound(g, new RectangleF(180, 728, 54, 32), 9f, Theme.Surface2);
-        Draw.StrokeRound(g, new RectangleF(180.5f, 728.5f, 53f, 31f), 9f, Theme.Border);
+        Draw.FillRound(g, new RectangleF(68, 768, 54, 32), 9f, Theme.Surface2);
+        Draw.StrokeRound(g, new RectangleF(68.5f, 768.5f, 53f, 31f), 9f, Theme.Border);
+        Draw.FillRound(g, new RectangleF(180, 768, 54, 32), 9f, Theme.Surface2);
+        Draw.StrokeRound(g, new RectangleF(180.5f, 768.5f, 53f, 31f), 9f, Theme.Border);
 
-        Draw.Text(g, "Changing stream settings restarts capture; paired devices reconnect automatically.", Theme.Small, Theme.Dim, 40, 774);
+        Draw.Text(g, "Changing stream settings restarts capture; paired devices reconnect automatically.", Theme.Small, Theme.Dim, 40, 814);
     }
 
     private void PaintFooter(Graphics g)
     {
         var text = $"RiftDesk {RiftDeskOptions.ProductVersion}  ·  {_baseOptions.HostName}  ·  data: {_baseOptions.DataDirectory}";
-        Draw.TextIn(g, text, Theme.Small, Theme.Dim, new Rectangle(22, 868, 516, 16),
+        Draw.TextIn(g, text, Theme.Small, Theme.Dim, new Rectangle(22, 904, 516, 16),
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
     }
 

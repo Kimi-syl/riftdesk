@@ -1,5 +1,6 @@
 /**
- * User preferences: sensitivity, overlay visibility, canvas tap-to-click.
+ * User preferences: sensitivity, overlay visibility, canvas tap-to-click,
+ * system audio playback, volume and keep-awake.
  * Persisted under the documented storage keys; subscribable for React.
  */
 
@@ -9,15 +10,22 @@ import { appStorage, readBool, readNumber, type KeyValueStore } from './storage'
 export const SENSITIVITY_KEY = 'riftdesk.sensitivity';
 export const OVERLAY_ENABLED_KEY = 'riftdesk.overlay.enabled';
 export const CANVAS_TAP_CLICK_KEY = 'riftdesk.canvas.tapClick';
+export const SOUND_ENABLED_KEY = 'riftdesk.audio.enabled';
+export const SOUND_VOLUME_KEY = 'riftdesk.audio.volume';
+export const KEEP_AWAKE_KEY = 'riftdesk.keepAwake';
 
 export const MIN_SENSITIVITY = 0.2;
 export const MAX_SENSITIVITY = 5;
 export const DEFAULT_SENSITIVITY = 1;
+export const DEFAULT_VOLUME = 0.8;
 
 export interface Prefs {
   sensitivity: number;
   overlayEnabled: boolean;
   canvasTapClick: boolean;
+  soundOn: boolean;
+  volume: number;
+  keepAwake: boolean;
 }
 
 export function clampSensitivity(value: number): number {
@@ -25,8 +33,20 @@ export function clampSensitivity(value: number): number {
   return Math.round(clamp(value, MIN_SENSITIVITY, MAX_SENSITIVITY) * 100) / 100;
 }
 
+export function clampVolume(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_VOLUME;
+  return Math.round(clamp(value, 0, 1) * 100) / 100;
+}
+
 export function defaultPrefs(): Prefs {
-  return { sensitivity: DEFAULT_SENSITIVITY, overlayEnabled: true, canvasTapClick: true };
+  return {
+    sensitivity: DEFAULT_SENSITIVITY,
+    overlayEnabled: true,
+    canvasTapClick: true,
+    soundOn: true,
+    volume: DEFAULT_VOLUME,
+    keepAwake: true,
+  };
 }
 
 export function loadPrefs(storage: KeyValueStore): Prefs {
@@ -34,6 +54,9 @@ export function loadPrefs(storage: KeyValueStore): Prefs {
     sensitivity: clampSensitivity(readNumber(storage, SENSITIVITY_KEY, DEFAULT_SENSITIVITY)),
     overlayEnabled: readBool(storage, OVERLAY_ENABLED_KEY, true),
     canvasTapClick: readBool(storage, CANVAS_TAP_CLICK_KEY, true),
+    soundOn: readBool(storage, SOUND_ENABLED_KEY, true),
+    volume: clampVolume(readNumber(storage, SOUND_VOLUME_KEY, DEFAULT_VOLUME)),
+    keepAwake: readBool(storage, KEEP_AWAKE_KEY, true),
   };
 }
 
@@ -59,35 +82,50 @@ export class PrefsStore {
     for (const listener of [...this.listeners]) listener();
   }
 
-  setSensitivity(value: number): void {
-    const sensitivity = clampSensitivity(value);
-    if (sensitivity === this.prefs.sensitivity) return;
+  private write(key: string, value: string): void {
     try {
-      this.storage.setItem(SENSITIVITY_KEY, String(sensitivity));
+      this.storage.setItem(key, value);
     } catch {
       /* ignore quota errors */
     }
+  }
+
+  setSensitivity(value: number): void {
+    const sensitivity = clampSensitivity(value);
+    if (sensitivity === this.prefs.sensitivity) return;
+    this.write(SENSITIVITY_KEY, String(sensitivity));
     this.commit({ ...this.prefs, sensitivity });
   }
 
   setOverlayEnabled(enabled: boolean): void {
     if (enabled === this.prefs.overlayEnabled) return;
-    try {
-      this.storage.setItem(OVERLAY_ENABLED_KEY, enabled ? 'true' : 'false');
-    } catch {
-      /* ignore */
-    }
+    this.write(OVERLAY_ENABLED_KEY, enabled ? 'true' : 'false');
     this.commit({ ...this.prefs, overlayEnabled: enabled });
   }
 
   setCanvasTapClick(enabled: boolean): void {
     if (enabled === this.prefs.canvasTapClick) return;
-    try {
-      this.storage.setItem(CANVAS_TAP_CLICK_KEY, enabled ? 'true' : 'false');
-    } catch {
-      /* ignore */
-    }
+    this.write(CANVAS_TAP_CLICK_KEY, enabled ? 'true' : 'false');
     this.commit({ ...this.prefs, canvasTapClick: enabled });
+  }
+
+  setSoundOn(enabled: boolean): void {
+    if (enabled === this.prefs.soundOn) return;
+    this.write(SOUND_ENABLED_KEY, enabled ? 'true' : 'false');
+    this.commit({ ...this.prefs, soundOn: enabled });
+  }
+
+  setVolume(value: number): void {
+    const volume = clampVolume(value);
+    if (volume === this.prefs.volume) return;
+    this.write(SOUND_VOLUME_KEY, String(volume));
+    this.commit({ ...this.prefs, volume });
+  }
+
+  setKeepAwake(enabled: boolean): void {
+    if (enabled === this.prefs.keepAwake) return;
+    this.write(KEEP_AWAKE_KEY, enabled ? 'true' : 'false');
+    this.commit({ ...this.prefs, keepAwake: enabled });
   }
 }
 

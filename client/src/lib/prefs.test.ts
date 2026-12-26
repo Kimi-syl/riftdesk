@@ -22,7 +22,14 @@ describe('prefs', () => {
 
   it('loads defaults from an empty store', () => {
     const prefs = loadPrefs(createMemoryStore());
-    expect(prefs).toEqual({ sensitivity: 1, overlayEnabled: true, canvasTapClick: true });
+    expect(prefs).toEqual({
+      sensitivity: 1,
+      overlayEnabled: true,
+      canvasTapClick: true,
+      soundOn: true,
+      volume: 0.8,
+      keepAwake: true,
+    });
   });
 
   it('reads persisted values and tolerates garbage', () => {
@@ -31,7 +38,14 @@ describe('prefs', () => {
       [OVERLAY_ENABLED_KEY]: 'false',
       [CANVAS_TAP_CLICK_KEY]: '0',
     });
-    expect(loadPrefs(storage)).toEqual({ sensitivity: 2.5, overlayEnabled: false, canvasTapClick: false });
+    expect(loadPrefs(storage)).toEqual({
+      sensitivity: 2.5,
+      overlayEnabled: false,
+      canvasTapClick: false,
+      soundOn: true,
+      volume: 0.8,
+      keepAwake: true,
+    });
     expect(loadPrefs(createMemoryStore({ [SENSITIVITY_KEY]: 'abc' })).sensitivity).toBe(1);
   });
 
@@ -53,6 +67,14 @@ describe('prefs', () => {
     store.setCanvasTapClick(false);
     expect(storage.getItem(CANVAS_TAP_CLICK_KEY)).toBe('false');
     expect(calls).toBe(3);
+
+    store.setSoundOn(false);
+    store.setVolume(1.5);
+    store.setKeepAwake(false);
+    expect(storage.getItem('riftdesk.audio.enabled')).toBe('false');
+    expect(storage.getItem('riftdesk.audio.volume')).toBe('1');
+    expect(storage.getItem('riftdesk.keepAwake')).toBe('false');
+    expect(calls).toBe(6);
 
     // out-of-range values are clamped before persisting
     store.setSensitivity(100);

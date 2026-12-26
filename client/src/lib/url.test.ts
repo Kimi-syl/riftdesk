@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   HostUrlError,
   apiUrl,
+  audioWsUrlFor,
   displayHostBase,
   isSameOriginBase,
   normalizeHostInput,
@@ -53,6 +54,11 @@ describe('derived URLs', () => {
   it('wsUrlFor switches to ws/wss and url-encodes the token', () => {
     expect(wsUrlFor('http://192.168.1.20:47800', 'abc+/=')).toBe('ws://192.168.1.20:47800/ws?token=abc%2B%2F%3D');
     expect(wsUrlFor('https://pc.example.com:47800', 'tok')).toBe('wss://pc.example.com:47800/ws?token=tok');
+  });
+
+  it('audioWsUrlFor targets /ws/audio on ws/wss', () => {
+    expect(audioWsUrlFor('http://192.168.1.20:47800', 'abc+/=')).toBe('ws://192.168.1.20:47800/ws/audio?token=abc%2B%2F%3D');
+    expect(audioWsUrlFor('https://pc.example.com:47800', 'tok')).toBe('wss://pc.example.com:47800/ws/audio?token=tok');
   });
 
   it('apiUrl handles absolute and same-origin bases', () => {

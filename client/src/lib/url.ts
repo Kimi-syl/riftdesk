@@ -92,6 +92,12 @@ export function wsUrlFor(base: string, token: string): string {
   return `${wsBase}/ws?token=${encodeURIComponent(token)}`;
 }
 
+/** `ws://…/ws/audio?token=…` — dedicated system-audio stream for a session (or `wss://…`). */
+export function audioWsUrlFor(base: string, token: string): string {
+  const wsBase = base.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:').replace(/\/+$/, '');
+  return `${wsBase}/ws/audio?token=${encodeURIComponent(token)}`;
+}
+
 /** Absolute API URL for a base, or a same-origin path when base is ''. */
 export function apiUrl(base: string, path: string): string {
   const cleanBase = base.replace(/\/+$/, '');

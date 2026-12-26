@@ -36,6 +36,7 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 | Host | WinForms host UI: PIN with countdown, New PIN, primary LAN URL, QR code, connected clients, input toggle, disconnect all, open web client | [x] |
 | Host | Headless mode for QA/automation (`--headless`, `--ready-file`, fixed `--pin`) | [x] |
 | Host | Live screen streaming: GDI capture -> JPEG frames over WebSocket, flow-controlled with acks (12 fps / quality 60 defaults) | [x] |
+| Host | System audio streaming: WASAPI loopback of the default playback device -> stereo 16-bit PCM over `/ws/audio` (20 ms chunks, ~60 ms client jitter buffer); host toggle, `--no-audio`, lazy capture only while a paired client listens | [x] |
 | Host | Real keyboard input: W3C key codes -> scan codes via `SendInput`, multi-source refcount, combos, multi-touch holds | [x] |
 | Host | Real mouse input: absolute pointer, relative mouse-look (`moveRel`), left/right/middle buttons, wheel | [x] |
 | Host | Hard auto-release: socket close, abort, timeout, pause, disconnect-all, shutdown all release every held key/button | [x] |
@@ -49,13 +50,14 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 | Web client | Absolute pointer on the remote canvas (mouse hover + touch = move/left click) | [x] |
 | Web client | Mouse look via pointer lock (desktop browsers); Look pad fallback on iOS where pointer lock is unavailable | [x] |
 | Web client | Layout editor: drag/resize, add/delete/duplicate layouts and items, record key combos, opacity, export/import JSON | [x] |
-| Web client | Settings: sensitivity (0.2-5.0), overlay opacity, tap-canvas behaviour, **Release all keys** panic button | [x] |
+| Web client | Settings: sensitivity (0.2-5.0), overlay opacity, tap-canvas behaviour, PC sound on/off + volume, keep-screen-awake, **Release all keys** panic button | [x] |
+| Web client | Sound: toolbar Sound button, "Tap to hear PC sound" autoplay unlock, volume slider, graceful "host is not sharing audio" / unavailable states, wake lock to stop the phone sleeping mid-game | [x] |
 | Web client | PWA: manifest, icons, offline app-shell service worker (never caches `/api` or `/ws`), standalone, safe areas, fullscreen | [x] |
 | Web client | Capacitor-aware: absolute host URLs, token per host origin, works from the native bundle origin | [x] |
 | Mobile shells | Capacitor 9 Android + iOS projects (`com.riftdesk.app`, webDir `../client/dist`), cleartext/ATS for LAN HTTP, dark background, both orientations | [x] signed Android APK + unsigned iOS IPA built in GitHub Actions; installing on iPhone requires Apple signing |
 | Tooling | `scripts/build.ps1` one-command release build (client + tests + self-contained single-file host + zip) | [x] |
 | Tooling | `scripts/run-host.ps1`, `scripts/dev.ps1` | [x] |
-| Not in 0.1.0 | Audio streaming, clipboard sync, file transfer, gamepad emulation, cloud relay, view-only role, per-device revoke UI, auto-update | [ ] |
+| Not in 0.1.0 | File transfer, clipboard sync, microphone upload, gamepad emulation, cloud relay, view-only role, per-device revoke UI, auto-update | [ ] |
 
 ---
 
@@ -64,11 +66,12 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 ```
 +---------------------------- Windows PC ----------------------------+
 |  RiftDesk.Host.exe (WinForms UI or --headless)                    |
-|   +- Kestrel: serves the web client + /api/* + /ws on port 47800  |
+|   +- Kestrel: serves the web client + /api/* + /ws + /ws/audio on port 47800 |
 |   +- PairingService: PIN -> bearer token (hashed at rest)         |
 |   +- InputArbiter -> WindowsInputSink: SendInput scan codes / mouse |
 |   +- GdiScreenSource: GDI capture -> JPEG frames (9-byte header) over WebSocket |
-+-------------------------------^-----------------------------------+
+|   +- WasapiLoopbackAudioSource: system sound -> stereo s16le PCM over /ws/audio |
++-------------------------------+-----------------------------------+
                                 |  LAN HTTP / WebSocket (or HTTPS/WSS with --tls-cert)
               +-----------------+------------------+
    Phone / tablet / PC browser            Capacitor shell (Android / iOS)
@@ -76,7 +79,7 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
     or installed to home screen)           ../client/dist, connects to a host URL)
 ```
 
-- **One WebSocket** carries screen frames (binary JPEG) and control messages (text JSON). The protocol is frozen in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+- **One WebSocket** carries screen frames (binary JPEG) and control messages (text JSON); a **separate `/ws/audio` WebSocket** carries system audio (raw stereo s16le PCM chunks) so sound never competes with screen-frame acks. The protocol is described in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 - **The web client is local-first**: layouts, sensitivity, overlay preferences, and pairing tokens live in the browser's `localStorage`; nothing is uploaded anywhere except to the host you pair with.
 - **The host is the safety authority**: it releases held keys/buttons on disconnect, abort, heartbeat timeout, input pause, disconnect-all, and shutdown, independently of the client.
 
@@ -129,6 +132,8 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 
 > **Firewall:** if the phone cannot reach the host, the most common cause is Windows Defender Firewall. Allow TCP port 47800 on private networks - exact steps in [docs/DEPLOY.md](docs/DEPLOY.md#windows-firewall).
 
+> **Sound:** the host shares PC audio automatically (toggle in the host window; `--no-audio` turns it off). In the session, tap the green **"Tap to hear PC sound"** chip (or the **Sound** toolbar button) once to satisfy browser autoplay rules; adjust volume in **Settings → Sound & display**. While connected, the phone keeps its screen awake.
+
 ---
 
 ## Using RiftDesk
@@ -145,12 +150,13 @@ From left to right: brand + connection dot, host name, latency (ping RTT, update
 
 | Control | What it does |
 | --- | --- |
+| **Sound** | Streams PC system audio to this device (on by default). Browsers need one tap to allow playback: tap the button or anywhere on the screen when it says "Tap to hear PC sound". Click again to mute. Hidden/disabled when the host is not sharing audio. |
 | **Keyboard capture** | Forwards your physical keyboard (`e.code`) to the PC while on. Keys are released on toggle-off, window blur, tab hidden, page hide, disconnect, or when the host pauses input. Ignored while typing in input fields. |
 | **Mouse look** | Desktop browsers: click the remote screen to lock the pointer; mouse movement becomes relative mouse motion (`moveRel`) - real FPS mouse-look. **Esc** or toggling off exits pointer lock. Hidden/disabled on iOS, where pointer lock is unavailable - use the **Look pad** instead. |
 | **Overlay** | Shows/hides the touch overlay (on by default, persisted). |
 | **Edit layout** | Opens the layout editor. While editing, overlay buttons do not send input and keyboard capture is paused. |
 | **Fullscreen** | Requests browser fullscreen where supported (hidden when unsupported). |
-| **Settings** | Sensitivity slider (0.2-5.0, default 1.0), overlay opacity, "tap canvas = left click" toggle, and the **Release all keys** panic button. |
+| **Settings** | Sensitivity slider (0.2-5.0, default 1.0), overlay opacity, "tap canvas = left click" toggle, PC sound toggle + volume slider, keep-screen-awake toggle, and the **Release all keys** panic button. |
 | **Disconnect** | Closes the session deliberately. |
 
 On narrow screens the toolbar collapses to icon buttons with tooltips/aria-labels.
@@ -272,6 +278,7 @@ npm --prefix client run dev          # Vite only (host must be on port 47800)
 | `--fps <int>` / `--quality <int>` | Stream settings (fps 2-30, JPEG quality 20-95; defaults 12 / 60). |
 | `--display <index>` | Captured display index (default primary). |
 | `--no-input` | Start with remote keyboard & mouse disabled. |
+| `--audio` / `--no-audio` | Share PC system audio (WASAPI loopback) with paired clients. Default on; `--no-audio` disables capture in UI and headless modes. |
 | `--tailscale` / `--no-tailscale` | Enable Tailscale Serve integration in headless mode / disable it in UI mode (UI mode enables it automatically when Tailscale is available). |
 | `--tailscale-https-port <port>` | Tailnet HTTPS port for Tailscale Serve, default `47843`. |
 | `--tls-cert <pfx>` `--tls-password <pw>` | Serve HTTPS + WSS with a PFX certificate. |
@@ -405,7 +412,8 @@ There is no separate Windows client app: on the PC, the client is the same PWA/w
 
 Honest list for 0.1.0:
 
-- **No audio, file transfer, or clipboard sync.** Video frames + input only.
+- **No file transfer or clipboard sync, and no microphone upload.** Video, system audio (PC -> device, receive-only) and input only.
+- **System audio needs an active Windows playback device.** The host captures the default playback device with WASAPI loopback (Requires Windows 10+; audio from apps using exclusive-mode WASAPI may be silent). If no device is available, the client shows a clear "unavailable" message and everything else keeps working. Audio starts only while the host toggle is on and at least one paired client is listening (`--no-audio` disables it entirely); browsers require one tap before audio can play.
 - **Anti-cheat / raw-input games may ignore or block synthetic input.** RiftDesk injects ordinary `SendInput` scan-code key and mouse events - no driver, no gamepad emulation, no anti-cheat bypass. Games that use exclusive raw input or kernel-level anti-cheat may not respond, and some may consider remote input a violation of their terms. Use it where remote play is permitted.
 - **No virtual gamepad.** Games that only support controllers are not supported; keyboard+mouse games only.
 - **The CI iOS IPA is unsigned.** GitHub Actions compiles the iPhone device app and packages an IPA without Apple signing; install it only after signing it with your Apple Developer certificate and provisioning profile. A locally installable signed IPA also requires macOS + Xcode.
@@ -413,7 +421,7 @@ Honest list for 0.1.0:
 - **LAN HTTP is unencrypted by default.** Use `--tls-cert`, a TLS reverse proxy, or Tailscale on untrusted networks. Self-signed certificates trigger browser warnings and can prevent PWA installation / service-worker registration.
 - **Browser security context:** the PWA / service worker / fullscreen / pointer lock need a secure context. `http://localhost` is a secure context, but `http://<lan-ip>:47800` is not - on phones, install the PWA from HTTPS (Tailscale Serve / reverse proxy / host TLS with a trusted cert) if you need those features. The core session (screen + overlay + touch input) works over plain LAN HTTP in any modern browser.
 - **iOS local network permission:** the first connection to a LAN host triggers the iOS "Local Network" prompt; denying it makes the host unreachable.
-- **Tokens are bearer credentials.** Anyone with a device that holds a token has full control while remote input is enabled. There is no view-only role and no per-device revoke UI yet - Disconnect all + deleting `state.json` revokes everything.
+- **Tokens are bearer credentials.** Anyone with a device that holds a token has full control while remote input is enabled. There is no view-only role and no per-device revoke UI yet - Disconnect all + deleting `state.json` revokes everything. (Per-device management is planned; see the roadmap in the next release notes.)
 - **PIN guessing is only slowed, not prevented** (per-IP rate limit + 5-minute rotation).
 - **One display at a time** (default primary; `--display` selects another).
 - **Performance depends on the LAN** (JPEG frames over WebSocket; defaults 12 fps / quality 60; adjust `--fps`/`--quality`). No hardware encoding.

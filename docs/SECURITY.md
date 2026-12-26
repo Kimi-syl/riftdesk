@@ -29,6 +29,7 @@ Choose one of these:
 The host window is the authority. It can:
 
 - Pause remote keyboard & mouse. This releases every held key/button immediately, ignores further input, and tells clients; viewing continues.
+- Share or stop sharing system audio (on by default): turning it off stops WASAPI loopback capture immediately and closes every `/ws/audio` listener; clients are notified on their session socket.
 - Generate a new PIN.
 - Disconnect all clients. Every held key/button is released and sockets are closed.
 - Quit the host. Shutdown releases all input before exiting.
@@ -47,7 +48,8 @@ The host does not support a view-only client or per-client permissions in 0.1.0.
 - Screen frames are captured from the selected display and sent only to authenticated WebSocket connections. No screen data is stored on disk by the host.
 - Client layouts, sensitivity, overlay preferences, and host tokens are stored in browser `localStorage` on the client device. Clearing site data / uninstalling the app removes them.
 - The host stores device names and token hashes in `state.json`. PINs and raw tokens are not stored.
-- No audio, clipboard, file transfer, telemetry, or cloud relay exists in 0.1.0. Nothing leaves the LAN except traffic you explicitly route (e.g., via Tailscale or a reverse proxy).
+- System audio (WASAPI loopback of the default playback device) is captured only while the operator has sharing enabled and at least one paired client holds an open `/ws/audio` connection. PCM chunks are relayed in memory to authenticated listeners; they are never recorded, logged, or written to disk. Audio is receive-only: RiftDesk never opens a microphone.
+- No clipboard, file transfer, telemetry, or cloud relay exists. Nothing leaves the LAN except traffic you explicitly route (e.g., via Tailscale or a reverse proxy).
 
 ## Known limitations / future work
 

@@ -7,6 +7,7 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -16,6 +17,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using RiftDesk.Core.Audio;
 using RiftDesk.Core.Capture;
 using RiftDesk.Core.Input;
 using RiftDesk.Core.Pairing;
@@ -36,6 +38,8 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private const int WsCloseRestarting = 1012;
     private const int WsCloseHeartbeat = 4408;
     private const int WsClosePolicy = 1008;
+    private const int AudioChunkMs = 20;
+    private const int AudioQueueDepth = 8;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -73,6 +77,13 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private readonly PairingService _pairing;
     private readonly InputArbiter _arbiter;
     private readonly TailscaleIntegration _tailscale;
+    private readonly Func<IAudioSource> _audioFactory;
+    private readonly object _audioGate = new();
+    private readonly List<AudioSubscriber> _audioSubscribers = new();
+    private IAudioSource? _audioSource;
+    private bool _audioEnabled;
+    private string? _audioLastError;
+    private int _audioCapturing;
     private readonly IScreenSource _screen;
     private readonly bool _ownsScreen;
     private readonly CancellationTokenSource _cts = new();
@@ -100,7 +111,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private TaskCompletionSource _frameSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _captureWake = new(0, 1);
 
-    private RiftDeskServer(RiftDeskOptions options, PairingService pairing, InputArbiter arbiter, IScreenSource screen, bool ownsScreen, string webRoot, ITailscaleCli? tailscaleCli)
+    private RiftDeskServer(RiftDeskOptions options, PairingService pairing, InputArbiter arbiter, IScreenSource screen, bool ownsScreen, string webRoot, ITailscaleCli? tailscaleCli, Func<IAudioSource>? audioSourceFactory)
     {
         _options = options;
         _pairing = pairing;
@@ -110,6 +121,8 @@ public sealed class RiftDeskServer : IAsyncDisposable
         _webRoot = webRoot;
         _bindAddress = RiftDeskOptions.ParseBindAddress(options.BindAddress);
         _tailscale = new TailscaleIntegration(options.TailscaleEnabled, options.TailscaleHttpsPort, options.TailscaleExecutablePath, tailscaleCli);
+        _audioFactory = audioSourceFactory ?? (() => new WasapiLoopbackAudioSource());
+        _audioEnabled = options.AudioEnabled;
         _pairing.Changed += OnPairingChanged;
         _arbiter.EnabledChanged += OnInputEnabledChanged;
     }
@@ -161,6 +174,66 @@ public sealed class RiftDeskServer : IAsyncDisposable
         }
     }
 
+    // ------------------------------------------------------------------ audio surface
+
+    /// <summary>Whether the host currently shares system audio with clients.</summary>
+    public bool AudioEnabled => Volatile.Read(ref _audioEnabled);
+
+    /// <summary>True while system audio capture is running (at least one audio listener).</summary>
+    public bool AudioCapturing => Volatile.Read(ref _audioCapturing) != 0;
+
+    /// <summary>Number of open audio (/ws/audio) listener connections.</summary>
+    public int AudioListenerCount
+    {
+        get { lock (_audioGate) return _audioSubscribers.Count; }
+    }
+
+    /// <summary>Last system-audio capture error, cleared on the next successful start.</summary>
+    public string? LastAudioError => Volatile.Read(ref _audioLastError);
+
+    /// <summary>Sample rate of the current/last audio capture (48 kHz when no capture has started yet).</summary>
+    public int AudioSampleRate
+    {
+        get { lock (_audioGate) return _audioSource?.SampleRate ?? RiftDeskOptions.DefaultAudioSampleRate; }
+    }
+
+    /// <summary>Output channel count of the audio stream (always stereo).</summary>
+    public int AudioChannels => PcmConversion.OutputChannels;
+
+    /// <summary>Raised (any thread) when audio sharing is toggled, listeners connect/disconnect, or capture fails.</summary>
+    public event Action? AudioChanged;
+
+    /// <summary>
+    /// Turns system audio sharing on or off. Turning it off stops capture immediately and closes every
+    /// audio listener (main session sockets stay connected and receive a new <c>welcome</c>-less
+    /// <c>audio</c> state message: <c>{"type":"audio","enabled":false}</c>).
+    /// </summary>
+    public void SetAudioEnabled(bool enabled)
+    {
+        bool changed;
+        IAudioSource? toDispose = null;
+        lock (_audioGate)
+        {
+            changed = _audioEnabled != enabled;
+            Volatile.Write(ref _audioEnabled, enabled);
+            if (!enabled)
+            {
+                toDispose = DetachAudioCaptureLocked();
+                foreach (var sub in _audioSubscribers) sub.Channel.Writer.TryComplete();
+            }
+            else
+            {
+                Volatile.Write(ref _audioLastError, null);
+            }
+        }
+        DisposeAudioSource(toDispose);
+        if (changed)
+        {
+            BroadcastAudioState(enabled);
+            RaiseAudioChanged();
+        }
+    }
+
     /// <summary>
     /// Starts the host. Uses <see cref="WindowsInputSink"/> and <see cref="GdiScreenSource"/> unless fakes are injected.
     /// </summary>
@@ -169,7 +242,8 @@ public sealed class RiftDeskServer : IAsyncDisposable
         IInputSink? input = null,
         IScreenSource? screen = null,
         CancellationToken ct = default,
-        ITailscaleCli? tailscaleCli = null)
+        ITailscaleCli? tailscaleCli = null,
+        Func<IAudioSource>? audioSourceFactory = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         var normalized = options.Normalize();
@@ -200,7 +274,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
         var arbiter = new InputArbiter(sink, normalized.InputEnabled);
         var webRoot = Path.GetFullPath(normalized.WebRoot ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"));
 
-        var server = new RiftDeskServer(normalized, pairing, arbiter, screenSource, ownsScreen, webRoot, tailscaleCli);
+        var server = new RiftDeskServer(normalized, pairing, arbiter, screenSource, ownsScreen, webRoot, tailscaleCli, audioSourceFactory);
         try
         {
             await server.StartCoreAsync(ct).ConfigureAwait(false);
@@ -307,6 +381,15 @@ public sealed class RiftDeskServer : IAsyncDisposable
         if (Interlocked.Exchange(ref _stopped, 1) != 0) return;
         Volatile.Write(ref _stopping, 1);
 
+        // Stop system audio capture first so listeners close cleanly before the main sockets go away.
+        IAudioSource? audioToDispose;
+        lock (_audioGate)
+        {
+            audioToDispose = DetachAudioCaptureLocked();
+            foreach (var sub in _audioSubscribers) sub.Channel.Writer.TryComplete();
+        }
+        DisposeAudioSource(audioToDispose);
+
         var clients = SnapshotClients();
         if (clients.Count > 0)
         {
@@ -358,6 +441,13 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private async Task DisposeCoreAsync()
     {
         try { _cts.Cancel(); } catch { }
+        IAudioSource? audioToDispose;
+        lock (_audioGate)
+        {
+            audioToDispose = DetachAudioCaptureLocked();
+            foreach (var sub in _audioSubscribers) sub.Channel.Writer.TryComplete();
+        }
+        DisposeAudioSource(audioToDispose);
         try { await _tailscale.StopAsync().ConfigureAwait(false); } catch { }
         if (_ownsScreen) { try { _screen.Dispose(); } catch { } }
         try { _pairing.Changed -= OnPairingChanged; } catch { }
@@ -400,6 +490,11 @@ public sealed class RiftDeskServer : IAsyncDisposable
                 ctx.Response.Headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization";
                 if (HttpMethods.IsOptions(ctx.Request.Method)) { ctx.Response.StatusCode = 204; return; }
                 await HandleApiAsync(ctx).ConfigureAwait(false);
+                return;
+            }
+            if (path.Equals("/ws/audio", StringComparison.OrdinalIgnoreCase) || path.Equals("/ws/audio/", StringComparison.OrdinalIgnoreCase))
+            {
+                await HandleAudioWebSocketAsync(ctx).ConfigureAwait(false);
                 return;
             }
             if (path.Equals("/ws", StringComparison.OrdinalIgnoreCase) || path.Equals("/ws/", StringComparison.OrdinalIgnoreCase))
@@ -471,6 +566,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
                 version = RiftDeskOptions.ProductVersion,
                 display = new { width = size.Width, height = size.Height },
                 inputEnabled = _arbiter.Enabled,
+                audio = AudioEnabled,
             }).ConfigureAwait(false);
             return;
         }
@@ -843,6 +939,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
                 display = new { width = size.Width, height = size.Height },
                 stream = new { fps = _options.Fps, quality = _options.JpegQuality },
                 inputEnabled = _arbiter.Enabled,
+                audio = AudioEnabled,
                 clientId = conn.Id,
             }, JsonOpts);
             if (!await SendAsync(conn, Encoding.UTF8.GetBytes(welcome), WebSocketMessageType.Text, ct).ConfigureAwait(false))
@@ -1112,6 +1209,381 @@ public sealed class RiftDeskServer : IAsyncDisposable
         return (int)Math.Round(clamped, MidpointRounding.AwayFromZero);
     }
 
+    // ------------------------------------------------------------------ audio (system loopback -> /ws/audio)
+
+    /// <summary>
+    /// Dedicated WebSocket for system audio: <c>GET /ws/audio?token=…</c>. Authenticated like <c>/ws</c>.
+    /// On success the host sends <c>audioHello</c> (format) and then raw stereo s16le PCM chunks of ~20 ms.
+    /// Audio capture starts lazily on the first listener and stops when the last one leaves or sharing is disabled.
+    /// </summary>
+    private async Task HandleAudioWebSocketAsync(HttpContext ctx)
+    {
+        if (!ctx.WebSockets.IsWebSocketRequest)
+        {
+            await WriteJsonAsync(ctx, 400, new { error = "bad_request", message = "Expected a WebSocket upgrade request." }).ConfigureAwait(false);
+            return;
+        }
+
+        var token = ExtractToken(ctx.Request);
+        if (_pairing.Authenticate(token) == null)
+        {
+            ctx.Response.Headers["WWW-Authenticate"] = "Bearer";
+            await WriteJsonAsync(ctx, 401, new { error = "unauthorized", message = "A valid pairing token is required." }).ConfigureAwait(false);
+            return;
+        }
+
+        if (IsStopping)
+        {
+            await WriteJsonAsync(ctx, 503, new { error = "shutting_down", message = "The host is shutting down." }).ConfigureAwait(false);
+            return;
+        }
+        if (!AudioEnabled)
+        {
+            await WriteJsonAsync(ctx, 503, new { error = "audio_disabled", message = "System audio sharing is turned off on this host." }).ConfigureAwait(false);
+            return;
+        }
+
+        WebSocket socket;
+        try
+        {
+            socket = await ctx.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            RecordError(ex);
+            return;
+        }
+
+        var subscriber = new AudioSubscriber(socket);
+        string? startError;
+        bool added = false;
+        int sampleRate = RiftDeskOptions.DefaultAudioSampleRate;
+        lock (_audioGate)
+        {
+            if (!_audioEnabled)
+            {
+                startError = "System audio sharing was turned off on this host.";
+            }
+            else
+            {
+                startError = EnsureAudioCaptureLocked();
+                if (startError == null)
+                {
+                    _audioSubscribers.Add(subscriber);
+                    added = true;
+                    sampleRate = _audioSource?.SampleRate ?? RiftDeskOptions.DefaultAudioSampleRate;
+                }
+            }
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        var ct = linked.Token;
+        try
+        {
+            if (startError != null)
+            {
+                if (AudioEnabled)
+                {
+                    await SendAudioTextAsync(subscriber, new { type = "audioError", message = startError }, ct).ConfigureAwait(false);
+                }
+                await CloseOutputAndAwaitAckAsync(socket, "audio unavailable").ConfigureAwait(false);
+                return;
+            }
+
+            RaiseAudioChanged();
+            var hello = new
+            {
+                type = "audioHello",
+                sampleRate,
+                channels = PcmConversion.OutputChannels,
+                bitsPerSample = PcmConversion.OutputBitsPerSample,
+                chunkMs = AudioChunkMs,
+                format = "s16le",
+            };
+            if (!await SendAudioTextAsync(subscriber, hello, ct).ConfigureAwait(false)) return;
+
+            var sendTask = AudioSendLoopAsync(subscriber, ct);
+            var receiveTask = AudioReceiveLoopAsync(subscriber, ct);
+            var completed = await Task.WhenAny(sendTask, receiveTask).ConfigureAwait(false);
+            if (completed == sendTask)
+            {
+                // Server-initiated close (disabled, capture failed, or host stopping): send the close frame
+                // and let the client's acknowledgement complete the receive loop. Never cancel a pending
+                // ReceiveAsync: in .NET that aborts the socket and the client sees an unclean drop.
+                try
+                {
+                    if (socket.State == WebSocketState.Open)
+                    {
+                        await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "closing", CancellationToken.None)
+                            .WaitAsync(TimeSpan.FromMilliseconds(800)).ConfigureAwait(false);
+                    }
+                }
+                catch { /* best effort */ }
+                await Task.WhenAny(receiveTask, Task.Delay(800, CancellationToken.None)).ConfigureAwait(false);
+            }
+            linked.Cancel();
+            try { await Task.WhenAll(sendTask, receiveTask).ConfigureAwait(false); } catch { /* cancellation / close */ }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            RecordError(ex);
+        }
+        finally
+        {
+            IAudioSource? audioToDispose = null;
+            lock (_audioGate)
+            {
+                if (added) _audioSubscribers.Remove(subscriber);
+                if (_audioEnabled && _audioSubscribers.Count == 0 && _audioSource != null)
+                {
+                    audioToDispose = DetachAudioCaptureLocked();
+                }
+            }
+            DisposeAudioSource(audioToDispose);
+            await CloseAudioSocketAsync(socket, "closing").ConfigureAwait(false);
+            RaiseAudioChanged();
+        }
+    }
+
+    /// <summary>Sends a close frame and waits briefly for the client's close acknowledgement (clean close for the peer).</summary>
+    private static async Task CloseOutputAndAwaitAckAsync(WebSocket socket, string description)
+    {
+        try
+        {
+            if (socket.State == WebSocketState.Open)
+            {
+                await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, description, CancellationToken.None)
+                    .WaitAsync(TimeSpan.FromMilliseconds(800)).ConfigureAwait(false);
+            }
+        }
+        catch { /* best effort */ }
+        if (socket.State == WebSocketState.CloseSent)
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(800));
+            var scratch = new byte[64];
+            try
+            {
+                while (socket.State == WebSocketState.CloseSent)
+                {
+                    var result = await socket.ReceiveAsync(scratch, cts.Token).ConfigureAwait(false);
+                    if (result.MessageType == WebSocketMessageType.Close) break;
+                }
+            }
+            catch { /* timed out or aborted */ }
+        }
+    }
+
+    /// <summary>Best-effort clean close for a socket that is still open, then abort/dispose.</summary>
+    private static async Task CloseAudioSocketAsync(WebSocket socket, string description)
+    {
+        try
+        {
+            if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, description, CancellationToken.None)
+                    .WaitAsync(TimeSpan.FromMilliseconds(800)).ConfigureAwait(false);
+            }
+        }
+        catch { /* best effort */ }
+        try { socket.Abort(); } catch { }
+        try { socket.Dispose(); } catch { }
+    }
+
+    /// <summary>Starts capture if needed. Caller must hold <see cref="_audioGate"/>. Returns a friendly error or null.</summary>
+    private string? EnsureAudioCaptureLocked()
+    {
+        if (_audioSource != null) return null;
+        IAudioSource source;
+        try
+        {
+            source = _audioFactory();
+        }
+        catch (Exception ex)
+        {
+            var msg = "System audio capture is unavailable: " + ex.Message;
+            Volatile.Write(ref _audioLastError, msg);
+            return msg;
+        }
+
+        source.DataAvailable += OnAudioData;
+        source.Failed += OnAudioSourceFailed;
+        try
+        {
+            source.Start();
+        }
+        catch (Exception ex)
+        {
+            source.DataAvailable -= OnAudioData;
+            source.Failed -= OnAudioSourceFailed;
+            try { source.Dispose(); } catch { }
+            var msg = string.IsNullOrWhiteSpace(ex.Message) ? "System audio capture could not start." : ex.Message;
+            Volatile.Write(ref _audioLastError, msg);
+            return msg;
+        }
+
+        _audioSource = source;
+        Volatile.Write(ref _audioCapturing, 1);
+        Volatile.Write(ref _audioLastError, null);
+        return null;
+    }
+
+    /// <summary>Detaches the capture source so the caller can stop/dispose it outside the lock. Caller holds <see cref="_audioGate"/>.</summary>
+    private IAudioSource? DetachAudioCaptureLocked()
+    {
+        var source = _audioSource;
+        _audioSource = null;
+        Volatile.Write(ref _audioCapturing, 0);
+        if (source != null)
+        {
+            source.DataAvailable -= OnAudioData;
+            source.Failed -= OnAudioSourceFailed;
+        }
+        return source;
+    }
+
+    private static void DisposeAudioSource(IAudioSource? source)
+    {
+        if (source == null) return;
+        try { source.Stop(); } catch { }
+        try { source.Dispose(); } catch { }
+    }
+
+    private void OnAudioData(byte[] chunk)
+    {
+        if (!AudioEnabled) return;
+        lock (_audioGate)
+        {
+            foreach (var sub in _audioSubscribers) sub.Channel.Writer.TryWrite(chunk);
+        }
+    }
+
+    private void OnAudioSourceFailed(string message)
+    {
+        Volatile.Write(ref _audioLastError, message);
+        // Hop off the capture thread: stopping/disposing the source may join it.
+        _ = Task.Run(() =>
+        {
+            IAudioSource? toDispose;
+            lock (_audioGate)
+            {
+                toDispose = DetachAudioCaptureLocked();
+                foreach (var sub in _audioSubscribers) sub.Channel.Writer.TryComplete();
+            }
+            DisposeAudioSource(toDispose);
+            RaiseAudioChanged();
+        });
+    }
+
+    private async Task AudioSendLoopAsync(AudioSubscriber sub, CancellationToken ct)
+    {
+        try
+        {
+            while (await sub.Channel.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
+            {
+                while (sub.Channel.Reader.TryRead(out var chunk))
+                {
+                    if (sub.Socket.State != WebSocketState.Open) return;
+                    if (!await SendAudioBinaryAsync(sub, chunk, ct).ConfigureAwait(false)) return;
+                }
+            }
+            // Channel completed: audio was disabled, the capture failed, or the host is stopping.
+            var error = Volatile.Read(ref _audioLastError);
+            if (AudioEnabled && !IsStopping && error != null)
+            {
+                await SendAudioTextAsync(sub, new { type = "audioError", message = error }, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { /* socket failure: the receive loop/finally cleans up */ }
+    }
+
+    private async Task<bool> SendAudioBinaryAsync(AudioSubscriber sub, byte[] chunk, CancellationToken ct)
+    {
+        bool acquired = false;
+        try
+        {
+            await sub.SendLock.WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+            acquired = true;
+            if (sub.Socket.State != WebSocketState.Open) return false;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(_options.SendTimeout);
+            await sub.Socket.SendAsync(chunk.AsMemory(), WebSocketMessageType.Binary, endOfMessage: true, timeout.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+        finally
+        {
+            if (acquired) sub.SendLock.Release();
+        }
+    }
+
+    private async Task<bool> SendAudioTextAsync(AudioSubscriber sub, object payload, CancellationToken ct)
+    {
+        if (sub.Socket.State != WebSocketState.Open) return false;
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOpts);
+        bool acquired = false;
+        try
+        {
+            await sub.SendLock.WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+            acquired = true;
+            if (sub.Socket.State != WebSocketState.Open) return false;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(_options.SendTimeout);
+            await sub.Socket.SendAsync(bytes.AsMemory(), WebSocketMessageType.Text, endOfMessage: true, timeout.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+        finally
+        {
+            if (acquired) sub.SendLock.Release();
+        }
+    }
+
+    private async Task AudioReceiveLoopAsync(AudioSubscriber sub, CancellationToken ct)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(1024);
+        try
+        {
+            while (!ct.IsCancellationRequested && sub.Socket.State == WebSocketState.Open)
+            {
+                ValueWebSocketReceiveResult result;
+                try { result = await sub.Socket.ReceiveAsync(buffer.AsMemory(), ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return; }
+                catch (Exception) { return; }
+                if (result.MessageType == WebSocketMessageType.Close) return;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private void BroadcastAudioState(bool enabled)
+    {
+        var bytes = Encoding.UTF8.GetBytes(enabled ? "{\"type\":\"audio\",\"enabled\":true}" : "{\"type\":\"audio\",\"enabled\":false}");
+        foreach (var c in SnapshotClients())
+        {
+            _ = SendAsync(c, bytes, WebSocketMessageType.Text, CancellationToken.None);
+        }
+    }
+
+    private void RaiseAudioChanged()
+    {
+        try { AudioChanged?.Invoke(); } catch { }
+    }
+
     // ------------------------------------------------------------------ WebSocket: send + frames
 
     private async Task<bool> TrySendErrorAsync(Connection conn, string code, string message, CancellationToken ct)
@@ -1323,6 +1795,26 @@ public sealed class RiftDeskServer : IAsyncDisposable
             .Select(c => c.Address)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+
+    // ------------------------------------------------------------------ audio connection state
+
+    private sealed class AudioSubscriber
+    {
+        public AudioSubscriber(WebSocket socket)
+        {
+            Socket = socket;
+            Channel = System.Threading.Channels.Channel.CreateBounded<byte[]>(new BoundedChannelOptions(AudioQueueDepth)
+            {
+                SingleReader = true,
+                SingleWriter = false,
+                FullMode = BoundedChannelFullMode.DropOldest,
+            });
+        }
+
+        public WebSocket Socket { get; }
+        public Channel<byte[]> Channel { get; }
+        public SemaphoreSlim SendLock { get; } = new(1, 1);
     }
 
     // ------------------------------------------------------------------ connection state

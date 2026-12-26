@@ -4,7 +4,7 @@
  */
 
 import { useId, type ReactNode } from 'react';
-import { Gauge, Hand, Keyboard, LifeBuoy, Layers, MousePointerClick, Siren, Sparkles } from 'lucide-react';
+import { Gauge, Hand, Keyboard, Layers, LifeBuoy, MousePointerClick, Smartphone, Siren, Sparkles, Volume2 } from 'lucide-react';
 import { Modal } from './Modal';
 import { useLayouts, usePrefs } from '../lib/hooks';
 import {
@@ -67,6 +67,8 @@ export function SettingsModal({ onClose, onReleaseAll, captureOn, onToggleCaptur
   const { store: layoutStore, layout } = useLayouts();
   const sensId = useId();
   const opacityId = useId();
+  const volumeId = useId();
+  const volumePct = Math.round(prefs.volume * 100);
   const sliderPct = ((prefs.sensitivity - MIN_SENSITIVITY) / (MAX_SENSITIVITY - MIN_SENSITIVITY)) * 100;
   const opacity = layout.opacity ?? 1;
   const opacityPct = Math.round(opacity * 100);
@@ -199,6 +201,58 @@ export function SettingsModal({ onClose, onReleaseAll, captureOn, onToggleCaptur
               onChange={(next) => store.setCanvasTapClick(next)}
               testId="settings-tap-toggle"
             />
+          </div>
+        </section>
+
+        {/* ------------------------------- sound ------------------------------ */}
+        <section className="set-section">
+          <div className="set-section-head">
+            <h3 className="set-section-title">
+              <Volume2 size={15} /> Sound &amp; display
+            </h3>
+          </div>
+          <div className="set-rows">
+            <ToggleRow
+              icon={<Volume2 size={17} />}
+              title="Stream PC sound"
+              description="Hear the host's system audio on this device. The first tap unlocks browser autoplay."
+              checked={prefs.soundOn}
+              onChange={(next) => store.setSoundOn(next)}
+              testId="settings-sound-toggle"
+            />
+            <ToggleRow
+              icon={<Smartphone size={17} />}
+              title="Keep screen awake"
+              description="Hold a screen wake lock while connected so the phone does not sleep mid-game."
+              checked={prefs.keepAwake}
+              onChange={(next) => store.setKeepAwake(next)}
+              testId="settings-awake-toggle"
+            />
+          </div>
+          <div className="set-section-head" style={{ marginTop: 14 }}>
+            <label className="set-section-title" htmlFor={volumeId}>
+              <Volume2 size={14} /> PC sound volume
+            </label>
+            <output className="set-value" htmlFor={volumeId} data-testid="volume-value">
+              {volumePct}%
+            </output>
+          </div>
+          <input
+            id={volumeId}
+            type="range"
+            className="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={prefs.volume}
+            style={{ ['--fill' as string]: `${volumePct}%` }}
+            onChange={(ev) => store.setVolume(Number(ev.target.value))}
+            aria-label="PC sound volume"
+            data-testid="volume-slider"
+          />
+          <div className="set-scale" aria-hidden="true">
+            <span>muted</span>
+            <span>100%</span>
           </div>
         </section>
 

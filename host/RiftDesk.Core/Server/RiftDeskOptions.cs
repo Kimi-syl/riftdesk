@@ -8,6 +8,7 @@ public sealed class RiftDeskOptions
     public const string ProductVersion = "0.1.0";
     public const int DefaultPort = 47800;
     public const int DefaultTailscaleHttpsPort = 47843;
+    public const int DefaultAudioSampleRate = 48000;
 
     /// <summary>TCP port; 0 asks the OS for an ephemeral port (used by tests).</summary>
     public int Port { get; set; } = DefaultPort;
@@ -42,6 +43,9 @@ public sealed class RiftDeskOptions
 
     public string? TlsCertPath { get; set; }
     public string? TlsCertPassword { get; set; }
+
+    /// <summary>Whether the host shares system audio (WASAPI loopback) with clients over <c>/ws/audio</c>.</summary>
+    public bool AudioEnabled { get; set; } = true;
 
     /// <summary>Publish the host on the local Tailscale tailnet via `tailscale serve` when available.</summary>
     public bool TailscaleEnabled { get; set; }
@@ -112,6 +116,7 @@ public sealed class RiftDeskOptions
             PairingEnabled = PairingEnabled,
             TlsCertPath = TlsCertPath,
             TlsCertPassword = TlsCertPassword,
+            AudioEnabled = AudioEnabled,
             TailscaleEnabled = TailscaleEnabled,
             TailscaleHttpsPort = TailscaleHttpsPort,
             TailscaleExecutablePath = string.IsNullOrWhiteSpace(TailscaleExecutablePath) ? null : TailscaleExecutablePath.Trim(),

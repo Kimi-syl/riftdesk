@@ -1556,6 +1556,26 @@ svg {
   white-space: nowrap;
 }
 
+.session-chip-sound {
+  left: auto;
+  right: 18px;
+  transform: none;
+  pointer-events: auto;
+  cursor: pointer;
+  border: 1px solid rgba(200, 255, 77, 0.4);
+  background: rgba(7, 11, 18, 0.78);
+  color: var(--lime);
+}
+
+.session-chip-sound:hover {
+  background: rgba(20, 32, 22, 0.92);
+}
+
+.tb-btn-attention {
+  color: var(--lime) !important;
+  box-shadow: 0 0 0 1px rgba(200, 255, 77, 0.45), 0 0 14px rgba(200, 255, 77, 0.25);
+}
+
 /* stage */
 
 .stage {

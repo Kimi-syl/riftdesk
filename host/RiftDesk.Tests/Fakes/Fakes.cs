@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Drawing;
+using RiftDesk.Core.Audio;
 using RiftDesk.Core.Capture;
 using RiftDesk.Core.Input;
 
@@ -121,6 +122,72 @@ public sealed class FakeScreenSource : IScreenSource
     }
 
     public void Dispose() { }
+}
+
+/// <summary>Fake system-audio source: lets tests start/stop it and push PCM chunks by hand.</summary>
+public sealed class FakeAudioSource : IAudioSource
+{
+    private readonly object _gate = new();
+    private bool _capturing;
+    private int _startCount;
+    private int _stopCount;
+
+    public int SampleRate { get; set; } = 48000;
+    public int Channels => 2;
+    public bool IsCapturing { get { lock (_gate) return _capturing; } }
+    public string? LastError { get; private set; }
+    public bool ThrowOnStart { get; set; }
+    public string StartError { get; set; } = "No playback device for test.";
+    public int StartCount { get { lock (_gate) return _startCount; } }
+    public int StopCount { get { lock (_gate) return _stopCount; } }
+    public int EmittedDropped;
+
+    public event Action<byte[]>? DataAvailable;
+    public event Action<string>? Failed;
+
+    public void Start()
+    {
+        lock (_gate)
+        {
+            if (ThrowOnStart)
+            {
+                LastError = StartError;
+                throw new InvalidOperationException(StartError);
+            }
+            _startCount++;
+            _capturing = true;
+        }
+    }
+
+    public void Stop()
+    {
+        lock (_gate)
+        {
+            if (!_capturing) return;
+            _capturing = false;
+            _stopCount++;
+        }
+    }
+
+    public void Dispose() => Stop();
+
+    /// <summary>Pushes one PCM chunk as if the capture device produced it.</summary>
+    public void Emit(byte[] chunk)
+    {
+        if (!IsCapturing) return;
+        DataAvailable?.Invoke(chunk);
+    }
+
+    /// <summary>Simulates a capture failure (device unplugged, etc.).</summary>
+    public void Fail(string message)
+    {
+        lock (_gate)
+        {
+            LastError = message;
+            _capturing = false;
+        }
+        Failed?.Invoke(message);
+    }
 }
 
 /// <summary>Deterministic clock for pairing tests.</summary>

@@ -142,16 +142,27 @@ describe('parseServerMessage', () => {
     expect(msg).toMatchObject({ type: 'welcome', hostName: 'RiftDesk host', inputEnabled: true, display: { width: 0, height: 0 } });
   });
 
-  it('parses pong, input, error, serverShutdown', () => {
+  it('parses pong, input, audio, error, serverShutdown', () => {
     expect(parseServerMessage(JSON.stringify({ type: 'pong', t: 123 }))).toEqual({ type: 'pong', t: 123 });
     expect(parseServerMessage(JSON.stringify({ type: 'input', enabled: false }))).toEqual({ type: 'input', enabled: false });
     expect(parseServerMessage(JSON.stringify({ type: 'input', enabled: true }))).toEqual({ type: 'input', enabled: true });
+    expect(parseServerMessage(JSON.stringify({ type: 'audio', enabled: false }))).toEqual({ type: 'audio', enabled: false });
+    expect(parseServerMessage(JSON.stringify({ type: 'audio', enabled: true }))).toEqual({ type: 'audio', enabled: true });
     expect(parseServerMessage(JSON.stringify({ type: 'error', code: 'x', message: 'y' }))).toEqual({
       type: 'error',
       code: 'x',
       message: 'y',
     });
     expect(parseServerMessage(JSON.stringify({ type: 'serverShutdown' }))).toEqual({ type: 'serverShutdown' });
+  });
+
+  it('reads the audio flag from welcome when present', () => {
+    const on = parseServerMessage(JSON.stringify({ type: 'welcome', audio: true }));
+    expect(on).toMatchObject({ type: 'welcome', audio: true });
+    const off = parseServerMessage(JSON.stringify({ type: 'welcome', audio: false }));
+    expect(off).toMatchObject({ type: 'welcome', audio: false });
+    const legacy = parseServerMessage(JSON.stringify({ type: 'welcome' }));
+    expect(legacy).not.toHaveProperty('audio');
   });
 
   it('marks unknown types and ignores malformed input', () => {

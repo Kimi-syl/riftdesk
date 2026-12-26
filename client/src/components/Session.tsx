@@ -30,6 +30,8 @@ import {
   Signal,
   Smartphone,
   TriangleAlert,
+  Volume2,
+  VolumeX,
   Wifi,
   Zap,
 } from 'lucide-react';
@@ -48,6 +50,7 @@ import {
   supportsPointerLock,
 } from '../lib/clientInfo';
 import { useElementSize, useLatest, useLayouts, useMediaQuery, usePrefs } from '../lib/hooks';
+import { useHostAudio } from '../lib/useAudio';
 import { InputStateManager } from '../lib/inputState';
 import { KeyboardCapture } from '../lib/keyboard';
 import { isTypingTarget } from '../lib/keys';
@@ -163,6 +166,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
   const [frameAspect, setFrameAspect] = useState(16 / 9);
   const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [hostAudioEnabled, setHostAudioEnabled] = useState(true);
 
   /* --------------------------------- refs --------------------------------- */
 
@@ -240,6 +244,18 @@ export function Session({ target, onDisconnect }: SessionProps) {
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  const audioConnected = phase === 'connected' && welcomed && !endState;
+  const { state: audioState, unlock: unlockAudio } = useHostAudio({
+    base: target.base,
+    token: target.token,
+    connected: audioConnected,
+    hostAudioEnabled,
+    soundOn: prefs.soundOn,
+    volume: prefs.volume,
+    onError: (message) => pushToast(message, 'warn'),
+  });
+  const soundBlocked = audioConnected && hostAudioEnabled && prefs.soundOn && audioState === 'blocked';
 
   const bumpReset = useCallback(() => setResetSignal((n) => n + 1), []);
 
@@ -368,6 +384,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
     setHostName(target.hostName || 'Host');
     setHostVersion('');
     setInputEnabled(true);
+    setHostAudioEnabled(true);
 
     const clearReconnectTimer = () => {
       if (reconnectTimerRef.current !== null) {
@@ -465,6 +482,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
           setHostName(msg.hostName || target.hostName || 'Host');
           setHostVersion(msg.version || '');
           setInputEnabled(msg.inputEnabled !== false);
+          setHostAudioEnabled(msg.audio !== false);
           setWelcomed(true);
           setPhase('connected');
           setRtt(null);
@@ -488,6 +506,9 @@ export function Session({ target, onDisconnect }: SessionProps) {
             canvasDriverRef.current = null;
             bumpReset();
           }
+        },
+        onAudioEnabled: (enabled) => {
+          if (!cancelled) setHostAudioEnabled(enabled);
         },
         onHostError: (code, message) => {
           if (cancelled) return;
@@ -574,6 +595,67 @@ export function Session({ target, onDisconnect }: SessionProps) {
     },
     [],
   );
+
+  // Autoplay policy: the first tap or key press anywhere unlocks PC audio playback.
+  useEffect(() => {
+    if (!soundBlocked) return;
+    const onGesture = () => unlockAudio();
+    window.addEventListener('pointerdown', onGesture, true);
+    window.addEventListener('keydown', onGesture, true);
+    return () => {
+      window.removeEventListener('pointerdown', onGesture, true);
+      window.removeEventListener('keydown', onGesture, true);
+    };
+  }, [soundBlocked, unlockAudio]);
+
+  // Keep the phone/tablet screen awake while a session is live (Screen Wake Lock API).
+  useEffect(() => {
+    if (!prefs.keepAwake || !audioConnected) return;
+    type WakeSentinel = { release?: () => Promise<void>; addEventListener?: (type: string, cb: () => void) => void };
+    const wakeLock = typeof navigator === 'undefined'
+      ? undefined
+      : (navigator as Navigator & { wakeLock?: { request: (type: 'screen') => Promise<WakeSentinel> } }).wakeLock;
+    if (!wakeLock || typeof document === 'undefined') return;
+
+    let disposed = false;
+    let sentinel: WakeSentinel | null = null;
+    const request = () => {
+      if (disposed || sentinel || document.visibilityState !== 'visible') return;
+      void wakeLock
+        .request('screen')
+        .then((s) => {
+          if (disposed) {
+            const p = s?.release?.();
+            if (p) void p.catch(() => {});
+            return;
+          }
+          sentinel = s;
+          s?.addEventListener?.('release', () => {
+            sentinel = null;
+          });
+        })
+        .catch(() => {
+          /* not permitted or page hidden */
+        });
+    };
+    request();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') request();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      const s = sentinel;
+      sentinel = null;
+      try {
+        const p = s?.release?.();
+        if (p) void p.catch(() => {});
+      } catch {
+        /* ignore */
+      }
+    };
+  }, [prefs.keepAwake, audioConnected]);
 
   /* ----------------------------- canvas setup ----------------------------- */
 
@@ -883,6 +965,14 @@ export function Session({ target, onDisconnect }: SessionProps) {
     });
   };
 
+  const handleSoundClick = () => {
+    if (soundBlocked) {
+      unlockAudio();
+      return;
+    }
+    prefsStore.setSoundOn(!prefs.soundOn);
+  };
+
   const handleDisconnect = () => {
     releaseAllSafety();
     const conn = connRef.current;
@@ -1059,6 +1149,30 @@ export function Session({ target, onDisconnect }: SessionProps) {
 
           <button
             type="button"
+            className={`tb-btn ${prefs.soundOn && hostAudioEnabled && audioState === 'playing' ? 'is-on' : ''} ${soundBlocked ? 'tb-btn-attention' : ''}`}
+            aria-pressed={prefs.soundOn && hostAudioEnabled}
+            aria-label="Toggle PC sound"
+            title={
+              !hostAudioEnabled
+                ? 'The host is not sharing system audio'
+                : !prefs.soundOn
+                  ? 'PC sound is off — click to hear audio from the host'
+                  : audioState === 'blocked'
+                    ? 'Click to enable PC sound (browser autoplay)'
+                    : audioState === 'unavailable'
+                      ? 'System audio is unavailable'
+                      : 'PC sound is on — click to mute'
+            }
+            onClick={handleSoundClick}
+            disabled={!welcomed || phase !== 'connected' || !hostAudioEnabled}
+            data-testid="toggle-sound"
+          >
+            {prefs.soundOn && hostAudioEnabled ? <Volume2 size={17} /> : <VolumeX size={17} />}
+            <span className="tb-label">Sound</span>
+          </button>
+
+          <button
+            type="button"
             className={`tb-btn ${captureEffective ? 'is-on' : ''}`}
             aria-pressed={captureOn}
             aria-label="Toggle keyboard capture"
@@ -1174,6 +1288,13 @@ export function Session({ target, onDisconnect }: SessionProps) {
           <Keyboard size={13} />
           Keys → host
         </div>
+      )}
+
+      {soundBlocked && !editing && !settingsOpen && !showVeil && (
+        <button type="button" className="session-chip session-chip-sound glass" onClick={unlockAudio} data-testid="sound-unlock">
+          <Volume2 size={13} />
+          Tap to hear PC sound
+        </button>
       )}
 
       {/* -------------------------------- stage ------------------------------- */}
