@@ -46,6 +46,7 @@ import {
   enterFullscreen,
   exitFullscreen,
   isFullscreen,
+  isIOS,
   supportsFullscreen,
   supportsPointerLock,
 } from '../lib/clientInfo';
@@ -94,22 +95,31 @@ interface DecodedFrame {
   close: () => void;
 }
 
-/** Decode a JPEG blob to something drawable; prefers createImageBitmap. */
-async function decodeJpeg(blob: Blob): Promise<DecodedFrame> {
-  if (typeof createImageBitmap === 'function') {
-    try {
-      const bitmap = await createImageBitmap(blob);
-      return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
-    } catch {
-      /* fall through to <img> */
-    }
-  }
+/** Reject when a promise does not settle in time (so one stalled decode can never freeze the frame pump). */
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function decodeViaImageElement(blob: Blob): Promise<DecodedFrame> {
   const url = URL.createObjectURL(blob);
   try {
     const img = new Image();
     img.decoding = 'async';
     img.src = url;
-    await img.decode();
+    await withTimeout(img.decode(), 4000, 'image decode timed out');
+    if (!img.naturalWidth || !img.naturalHeight) throw new Error('decoded image has no pixels');
     return {
       source: img,
       width: img.naturalWidth,
@@ -120,6 +130,23 @@ async function decodeJpeg(blob: Blob): Promise<DecodedFrame> {
     URL.revokeObjectURL(url);
     throw err;
   }
+}
+
+/**
+ * Decode a JPEG blob to something drawable. Non-iOS prefers createImageBitmap (fast, off-main-thread);
+ * iOS uses <img> decoding because WKWebView's createImageBitmap(Blob) has had stalls/blank-bitmap bugs
+ * with large frames. Every decode is time-bounded so a stall can never freeze the stream.
+ */
+async function decodeJpeg(blob: Blob): Promise<DecodedFrame> {
+  if (!isIOS() && typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await withTimeout(createImageBitmap(blob), 2000, 'createImageBitmap timed out');
+      return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
+    } catch {
+      /* fall through to <img> */
+    }
+  }
+  return decodeViaImageElement(blob);
 }
 
 function closeDetailMessage(detail: DisconnectDetail): string {
@@ -171,6 +198,8 @@ export function Session({ target, onDisconnect }: SessionProps) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [hostAudioEnabled, setHostAudioEnabled] = useState(true);
   const [hostClipboardEnabled, setHostClipboardEnabled] = useState(true);
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [waitingLong, setWaitingLong] = useState(false);
 
   /* --------------------------------- refs --------------------------------- */
 
@@ -442,6 +471,8 @@ export function Session({ target, onDisconnect }: SessionProps) {
     setInputEnabled(true);
     setHostAudioEnabled(true);
     setHostClipboardEnabled(true);
+    setStreamError(null);
+    setWaitingLong(false);
 
     const clearReconnectTimer = () => {
       if (reconnectTimerRef.current !== null) {
@@ -542,6 +573,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
           setInputEnabled(msg.inputEnabled !== false);
           setHostAudioEnabled(msg.audio !== false);
           setHostClipboardEnabled(msg.clipboard !== false);
+          setStreamError(null);
           setWelcomed(true);
           setPhase('connected');
           setRtt(null);
@@ -600,6 +632,10 @@ export function Session({ target, onDisconnect }: SessionProps) {
           if (msg.requestId) clearClipboardPending(msg.requestId);
           if (msg.ok) pushToast('Sent to the PC clipboard.', 'ok');
           else pushToast(clipboardErrorMessage(msg.error), 'warn');
+        },
+        onStreamStatus: (ok, message) => {
+          if (cancelled) return;
+          setStreamError(ok ? null : message || 'The host could not capture its screen.');
         },
         onHostError: (code, message) => {
           if (cancelled) return;
@@ -749,12 +785,23 @@ export function Session({ target, onDisconnect }: SessionProps) {
     };
   }, [prefs.keepAwake, audioConnected]);
 
+  // After a few seconds with no screen frames, tell the user what to check instead of an endless spinner.
+  useEffect(() => {
+    if (!welcomed || phase !== 'connected' || streaming) {
+      setWaitingLong(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setWaitingLong(true), 4000);
+    return () => window.clearTimeout(timer);
+  }, [welcomed, phase, streaming]);
+
   /* ----------------------------- canvas setup ----------------------------- */
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    ctxRef.current = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    ctxRef.current =
+      canvas.getContext('2d', { alpha: false, desynchronized: true }) ?? canvas.getContext('2d');
     return () => {
       ctxRef.current = null;
     };
@@ -1404,10 +1451,22 @@ export function Session({ target, onDisconnect }: SessionProps) {
           onContextMenu={(ev) => ev.preventDefault()}
           onDragStart={(ev) => ev.preventDefault()}
         />
+        {welcomed && streamError && streaming && (
+          <div className="stage-error-banner glass" role="alert" data-testid="stream-error">
+            <TriangleAlert size={15} />
+            <span>Screen capture error on the host: {streamError}</span>
+          </div>
+        )}
         {welcomed && !streaming && !showVeil && (
-          <div className="stage-waiting" role="status">
-            <Loader2 size={18} className="spin" />
-            <span>Waiting for the host's screen…</span>
+          <div className={`stage-waiting ${streamError ? 'stage-waiting-error' : ''}`} role="status" data-testid="stage-waiting">
+            {streamError ? <TriangleAlert size={18} /> : <Loader2 size={18} className="spin" />}
+            <span>
+              {streamError
+                ? `Screen capture error on the host: ${streamError}`
+                : waitingLong
+                  ? "Still waiting for the host's screen — make sure the PC is unlocked and the host window shows LIVE."
+                  : "Waiting for the host's screen…"}
+            </span>
           </div>
         )}
 

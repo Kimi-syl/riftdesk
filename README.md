@@ -4,7 +4,7 @@
 
 Your PC runs a small Windows host. Your phone, tablet, or another PC opens the web client in a browser (or the Capacitor native shell) on the same network, pairs with the 6-digit PIN shown on the host screen, and gets the live screen plus a glassy on-screen keypad. Every overlay button injects **ordinary PC keyboard scan codes and mouse events** through Win32 `SendInput` - no virtual Xbox controller, no ViGEm, no driver install. Games see a real keyboard and mouse, including FPS mouse-look from the Look pad or pointer-lock mode.
 
-> **Status: 0.2.0.** LAN-first and local-only. No cloud relay, no accounts, no telemetry.
+> **Status: 0.2.1.** LAN-first and local-only. No cloud relay, no accounts, no telemetry.
 
 ---
 
@@ -29,7 +29,7 @@ Your PC runs a small Windows host. Your phone, tablet, or another PC opens the w
 
 ## Feature checklist
 
-Status at 0.2.0. See [Limitations](#limitations--known-issues) for the honest gaps.
+Status at 0.2.1. See [Limitations](#limitations--known-issues) for the honest gaps.
 
 | Area | Feature | Status |
 | --- | --- | --- |
@@ -61,7 +61,7 @@ Status at 0.2.0. See [Limitations](#limitations--known-issues) for the honest ga
 | Mobile shells | Capacitor 9 Android + iOS projects (`com.riftdesk.app`, webDir `../client/dist`), cleartext/ATS for LAN HTTP, dark background, both orientations | [x] signed Android APK + unsigned iOS IPA built in GitHub Actions; installing on iPhone requires Apple signing |
 | Tooling | `scripts/build.ps1` one-command release build (client + tests + self-contained single-file host + zip) | [x] |
 | Tooling | `scripts/run-host.ps1`, `scripts/dev.ps1` | [x] |
-| Not in 0.2.0 | File transfer, automatic/background clipboard sync, microphone upload, gamepad emulation, cloud relay, view-only role, auto-update | [ ] |
+| Not in 0.2.1 | File transfer, automatic/background clipboard sync, microphone upload, gamepad emulation, cloud relay, view-only role, auto-update | [ ] |
 
 ---
 
@@ -413,7 +413,7 @@ Native builds require the Android SDK (Android Studio) or macOS + Xcode. GitHub 
 
 There is no separate Windows client app: on the PC, the client is the same PWA/web client served by the host (open its LAN URL or `http://127.0.0.1:47800`, or click **Open web client** in the host window).
 
-- **Optional native spike:** an experimental NSH + GPUI TSX shell lives in `native/`; see [docs/NATIVE.md](docs/NATIVE.md). It is not part of the 0.2.0 deliverable and is not required to build or run RiftDesk.
+- **Optional native spike:** an experimental NSH + GPUI TSX shell lives in `native/`; see [docs/NATIVE.md](docs/NATIVE.md). It is not part of the 0.2.1 deliverable and is not required to build or run RiftDesk.
 
 ---
 
@@ -429,7 +429,7 @@ There is no separate Windows client app: on the PC, the client is the same PWA/w
 
 ## Limitations & known issues
 
-Honest list for 0.2.0:
+Honest list for 0.2.1:
 
 - **No file transfer, automatic clipboard sync, or microphone upload.** Video, system audio (PC -> device, receive-only), input, and on-demand plain-text clipboard exchange are supported. In the session, open **Settings -> Clipboard** to copy the PC clipboard to this device or send text to the PC clipboard (max 8,192 characters, plain text only, never monitored in the background). Start the host with `--no-clipboard` to turn it off.
 - **System audio needs an active Windows playback device.** The host captures the default playback device with WASAPI loopback (Requires Windows 10+; audio from apps using exclusive-mode WASAPI may be silent). If no device is available, the client shows a clear "unavailable" message and everything else keeps working. Audio starts only while the host toggle is on and at least one paired client is listening (`--no-audio` disables it entirely); browsers require one tap before audio can play.
@@ -446,7 +446,7 @@ Honest list for 0.2.0:
 - **Performance depends on the LAN** (JPEG frames over WebSocket; defaults 12 fps / quality 60; adjust `--fps`/`--quality`). No hardware encoding.
 - **No auto-update, installer, or Windows service.** The release is a portable folder/zip. Closing the host window hides it to the system tray so the host keeps serving; right-click the tray icon to reopen, copy the link, rotate the PIN, manage paired devices, enable **Start with Windows**, or exit. UI mode is single-instance (launching a second copy just points you to the tray).
 - **Host requires Windows** (Win32 `SendInput` + GDI capture). The client is cross-platform.
-- **Screen capture needs an active, unlocked desktop session.** Capture uses GDI `BitBlt` in the logged-in user's session; when the Windows session is locked, signed out, or disconnected (for example an RDP session in `Disc` state), frames stop and the client shows "Waiting for the host's screen..." while input/pairing still work. Keep the host PC's console session active and unlocked.
+- **Screen capture needs an active, unlocked desktop session.** Capture uses GDI `BitBlt` in the logged-in user's session; when the Windows session is locked, signed out, or disconnected (for example an RDP session in `Disc` state), frames stop. The client now tells you when the host reports a capture error and otherwise suggests checking that the PC is unlocked after a few seconds; input/pairing still work. Keep the host PC's console session active and unlocked, and remember an RDP session only sees its own desktop, not the physical console of another signed-in user.
 
 ---
 
@@ -459,5 +459,5 @@ Honest list for 0.2.0:
 | [docs/SECURITY.md](docs/SECURITY.md) | Threat model, token/PIN handling, operator controls, synthetic-input caveats |
 | [docs/MOBILE.md](docs/MOBILE.md) | Android Studio / Xcode builds, Capacitor sync, LAN cleartext/ATS, signing, troubleshooting |
 | [docs/DEPLOY.md](docs/DEPLOY.md) | LAN deployment, Windows firewall, host TLS (`--tls-cert`), reverse proxy, Tailscale, internet warnings |
-| [docs/NATIVE.md](docs/NATIVE.md) | Optional NSH + GPUI native TSX spike (experimental, not part of the 0.2.0 deliverable) |
+| [docs/NATIVE.md](docs/NATIVE.md) | Optional NSH + GPUI native TSX spike (experimental, not part of the 0.2.1 deliverable) |
 | `qa/REPORT.md` (plus `qa/screenshots/`, `qa/logs/`) | Independent verification report with screenshots and logs (when present) |

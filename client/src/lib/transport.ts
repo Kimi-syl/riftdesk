@@ -51,6 +51,7 @@ export interface ConnectionCallbacks {
   onAudioEnabled?: (enabled: boolean) => void;
   onClipboard?: (msg: ClipboardMessage) => void;
   onClipboardSet?: (msg: ClipboardSetResultMessage) => void;
+  onStreamStatus?: (ok: boolean, message: string | undefined) => void;
   onHostError?: (code: string | undefined, message: string | undefined) => void;
   onServerShutdown?: () => void;
   onLatency?: (rttMs: number) => void;
@@ -322,6 +323,9 @@ export class HostConnection {
         break;
       case 'clipboardSet':
         this.opts.callbacks.onClipboardSet?.(msg);
+        break;
+      case 'stream':
+        this.opts.callbacks.onStreamStatus?.(msg.ok, msg.message);
         break;
       case 'error':
         this.opts.callbacks.onHostError?.(msg.code, msg.message);

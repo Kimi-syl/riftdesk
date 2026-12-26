@@ -11,6 +11,7 @@ internal sealed class PairedDevicesForm : Form
     private const int ClientWidth = 560;
     private const int ClientHeight = 430;
 
+    private readonly float _scale;
     private readonly RiftDeskServer _server;
     private readonly ListView _list;
     private readonly Label _summary;
@@ -22,6 +23,7 @@ internal sealed class PairedDevicesForm : Form
     public PairedDevicesForm(RiftDeskServer server)
     {
         _server = server;
+        _scale = DetectScale(ClientWidth, ClientHeight);
 
         Text = "RiftDesk \u2014 Paired devices";
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -29,10 +31,10 @@ internal sealed class PairedDevicesForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(ClientWidth, ClientHeight);
+        ClientSize = new Size(S(ClientWidth), S(ClientHeight));
         BackColor = Theme.Bg;
         ForeColor = Theme.Text;
-        Font = Theme.Body;
+        Font = UiFonts.Get(Theme.Body, _scale);
         AutoScaleMode = AutoScaleMode.None;
         DoubleBuffered = true;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { /* default icon */ }
@@ -40,20 +42,20 @@ internal sealed class PairedDevicesForm : Form
         var heading = new Label
         {
             Text = "Paired devices",
-            Font = Theme.Big,
+            Font = UiFonts.Get(Theme.Big, _scale),
             ForeColor = Theme.Text,
             BackColor = Theme.Bg,
             AutoSize = true,
-            Location = new Point(20, 16),
+            Location = P(20, 16),
         };
         _summary = new Label
         {
             Text = string.Empty,
-            Font = Theme.Small,
+            Font = UiFonts.Get(Theme.Small, _scale),
             ForeColor = Theme.Muted,
             BackColor = Theme.Bg,
             AutoSize = true,
-            Location = new Point(20, 44),
+            Location = P(20, 44),
         };
 
         _list = new ListView
@@ -67,15 +69,15 @@ internal sealed class PairedDevicesForm : Form
             BorderStyle = BorderStyle.FixedSingle,
             BackColor = Theme.Surface,
             ForeColor = Theme.Text,
-            Font = Theme.Body,
-            Location = new Point(20, 72),
-            Size = new Size(520, 260),
+            Font = UiFonts.Get(Theme.Body, _scale),
+            Location = P(20, 72),
+            Size = Sz(520, 260),
             TabIndex = 0,
         };
-        _list.Columns.Add("Device", 186);
-        _list.Columns.Add("Paired", 112);
-        _list.Columns.Add("Last seen", 112);
-        _list.Columns.Add("Status", 84);
+        _list.Columns.Add("Device", S(186));
+        _list.Columns.Add("Paired", S(112));
+        _list.Columns.Add("Last seen", S(112));
+        _list.Columns.Add("Status", S(84));
         _list.DrawColumnHeader += DrawColumnHeader;
         _list.DrawItem += (_, e) =>
         {
@@ -90,23 +92,23 @@ internal sealed class PairedDevicesForm : Form
         _empty = new Label
         {
             Text = "No devices are paired yet.\nScan the host QR code or open the web client and enter the PIN to pair one.",
-            Font = Theme.Body,
+            Font = UiFonts.Get(Theme.Body, _scale),
             ForeColor = Theme.Dim,
             BackColor = Theme.Surface,
             TextAlign = ContentAlignment.MiddleCenter,
-            Bounds = new Rectangle(22, 74, 516, 256),
+            Bounds = R(22, 74, 516, 256),
             Visible = false,
         };
 
         var hint = new Label
         {
             Text = "Revoking a device disconnects it immediately and removes its stored token. It must pair again with a new PIN.",
-            Font = Theme.Small,
+            Font = UiFonts.Get(Theme.Small, _scale),
             ForeColor = Theme.Dim,
             BackColor = Theme.Bg,
             AutoSize = false,
-            Location = new Point(20, 340),
-            Size = new Size(520, 26),
+            Location = P(20, 340),
+            Size = Sz(520, 26),
         };
 
         _btnRevoke = new RDButton
@@ -115,7 +117,8 @@ internal sealed class PairedDevicesForm : Form
             Icon = "\uE74D",
             Style = ButtonStyle.Danger,
             Backdrop = Theme.Bg,
-            Bounds = new Rectangle(20, 376, 164, 36),
+            Font = UiFonts.Get(Theme.Button, _scale),
+            Bounds = R(20, 376, 164, 36),
         };
         _btnRevoke.Click += (_, _) => RevokeSelected();
         _list.KeyDown += (_, e) =>
@@ -129,7 +132,8 @@ internal sealed class PairedDevicesForm : Form
             Icon = "\uE8CD",
             Style = ButtonStyle.Danger,
             Backdrop = Theme.Bg,
-            Bounds = new Rectangle(192, 376, 132, 36),
+            Font = UiFonts.Get(Theme.Button, _scale),
+            Bounds = R(192, 376, 132, 36),
         };
         _btnRevokeAll.Click += (_, _) => RevokeAll();
 
@@ -138,7 +142,8 @@ internal sealed class PairedDevicesForm : Form
             Text = "Close",
             Style = ButtonStyle.Secondary,
             Backdrop = Theme.Bg,
-            Bounds = new Rectangle(444, 376, 96, 36),
+            Font = UiFonts.Get(Theme.Button, _scale),
+            Bounds = R(444, 376, 96, 36),
         };
         _btnClose.Click += (_, _) => Close();
 
@@ -149,6 +154,41 @@ internal sealed class PairedDevicesForm : Form
         KeyPreview = true;
         KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) Close(); };
     }
+
+    // ------------------------------------------------------------------ DPI scaling
+
+    private static float DetectScale(int designWidth, int designHeight)
+    {
+        float dpiScale = 1f;
+        try
+        {
+            using var g = Graphics.FromHwnd(IntPtr.Zero);
+            dpiScale = g.DpiX / 96f;
+        }
+        catch
+        {
+            dpiScale = 1f;
+        }
+        dpiScale = Math.Clamp(dpiScale, 1f, 4f);
+        try
+        {
+            var area = Screen.PrimaryScreen?.WorkingArea;
+            if (area is { Width: > 0, Height: > 0 })
+            {
+                float fitW = (area.Value.Width - 24f) / (designWidth + 16f);
+                float fitH = (area.Value.Height - 24f) / (designHeight + 56f);
+                float fit = MathF.Min(fitW, fitH);
+                if (fit > 0f) dpiScale = MathF.Min(dpiScale, fit);
+            }
+        }
+        catch { /* keep DPI scale */ }
+        return Math.Clamp(dpiScale, 0.5f, 4f);
+    }
+
+    private int S(int v) => (int)MathF.Round(v * _scale, MidpointRounding.AwayFromZero);
+    private Point P(int x, int y) => new(S(x), S(y));
+    private Size Sz(int w, int h) => new(S(w), S(h));
+    private Rectangle R(int x, int y, int w, int h) => new(S(x), S(y), S(w), S(h));
 
     protected override void OnHandleCreated(EventArgs e)
     {
@@ -271,23 +311,23 @@ internal sealed class PairedDevicesForm : Form
         return local.ToString("yyyy-MM-dd HH:mm");
     }
 
-    private static void DrawColumnHeader(object? sender, DrawListViewColumnHeaderEventArgs e)
+    private void DrawColumnHeader(object? sender, DrawListViewColumnHeaderEventArgs e)
     {
         var g = e.Graphics;
         if (g == null) return;
         using (var b = new SolidBrush(Theme.Surface2)) g.FillRectangle(b, e.Bounds);
         using (var pen = new Pen(Theme.Border)) g.DrawLine(pen, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
-        var rect = new Rectangle(e.Bounds.X + 8, e.Bounds.Y, e.Bounds.Width - 12, e.Bounds.Height);
+        var rect = new Rectangle(e.Bounds.X + S(8), e.Bounds.Y, e.Bounds.Width - S(12), e.Bounds.Height);
         TextRenderer.DrawText(
             g,
             e.Header?.Text ?? string.Empty,
-            Theme.SmallBold,
+            UiFonts.Get(Theme.SmallBold, _scale),
             rect,
             Theme.Muted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
-    private static void DrawSubItem(object? sender, DrawListViewSubItemEventArgs e)
+    private void DrawSubItem(object? sender, DrawListViewSubItemEventArgs e)
     {
         var selected = (e.ItemState & ListViewItemStates.Selected) != 0;
         Color color;
@@ -295,22 +335,22 @@ internal sealed class PairedDevicesForm : Form
         if (e.ColumnIndex == 0)
         {
             color = selected ? Theme.Text : (e.Item?.ForeColor ?? Theme.Text);
-            font = Theme.BodyBold;
+            font = UiFonts.Get(Theme.BodyBold, _scale);
         }
         else if (e.ColumnIndex == 3)
         {
             var connected = string.Equals(e.SubItem?.Text, "Connected", StringComparison.Ordinal);
             color = connected ? Theme.Lime : Theme.Muted;
-            font = connected ? Theme.SmallBold : Theme.Small;
+            font = connected ? UiFonts.Get(Theme.SmallBold, _scale) : UiFonts.Get(Theme.Small, _scale);
         }
         else
         {
             color = Theme.Muted;
-            font = Theme.Small;
+            font = UiFonts.Get(Theme.Small, _scale);
         }
         var bounds = e.Bounds;
-        bounds.X += 8;
-        bounds.Width = Math.Max(8, bounds.Width - 12);
+        bounds.X += S(8);
+        bounds.Width = Math.Max(S(8), bounds.Width - S(12));
         TextRenderer.DrawText(
             e.Graphics,
             e.SubItem?.Text ?? string.Empty,
@@ -319,7 +359,7 @@ internal sealed class PairedDevicesForm : Form
             color,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         using var line = new Pen(Color.FromArgb(0x16, 0x20, 0x2e));
-        e.Graphics.DrawLine(line, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+        e.Graphics!.DrawLine(line, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
     }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]

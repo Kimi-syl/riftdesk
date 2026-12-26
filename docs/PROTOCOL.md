@@ -15,7 +15,7 @@ Public, unauthenticated, safe to call cross-origin.
 ```json
 {
   "service": "riftdesk",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "hostName": "DESKTOP-ABC",
   "pairing": true,
   "pinLength": 6
@@ -37,7 +37,7 @@ Request:
 Success `200`:
 
 ```json
-{ "token": "<43-char base64url>", "hostName": "DESKTOP-ABC", "version": "0.2.0" }
+{ "token": "<43-char base64url>", "hostName": "DESKTOP-ABC", "version": "0.2.1" }
 ```
 
 The token is shown to the client exactly once. The host stores only `SHA-256(token)`.
@@ -68,7 +68,7 @@ Success `200`:
 ```json
 {
   "hostName": "DESKTOP-ABC",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "display": { "width": 1920, "height": 1080 },
   "inputEnabled": true,
   "audio": true,
@@ -107,7 +107,7 @@ Immediately after the upgrade the host sends `welcome`:
 {
   "type": "welcome",
   "hostName": "DESKTOP-ABC",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "display": { "width": 1920, "height": 1080 },
   "stream": { "fps": 12, "quality": 60 },
   "inputEnabled": true,
@@ -132,6 +132,7 @@ Other server messages:
 - `pong` echoes the client's `t` value.
 - `input` is pushed whenever the host operator enables/disables remote input. When `enabled` is `false`, all held remote keys/buttons have already been released and further key/mouse input is ignored. `releaseAll` and `ping` still work.
 - `audio` is pushed on every session socket whenever the host operator turns system audio sharing on/off. When `false`, existing `/ws/audio` listeners are closed and clients must stop reconnecting until it becomes `true` again.
+- **Stream status**: right after `welcome` the host sends `{ "type": "stream", "ok": true, "message": null }`, and pushes `{ "type": "stream", "ok": false, "message": "..." }` whenever screen capture starts failing (and `ok: true` when it recovers). Clients should surface `message` instead of showing an endless "waiting for screen" state, and show a hint after a few seconds without frames (check that the PC is unlocked and the host is LIVE).
 - `serverShutdown` is best-effort before the host closes sockets with code `1012`.
 
 ### 2.2 Screen frames (server -> client, binary)

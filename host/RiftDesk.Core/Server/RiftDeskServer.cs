@@ -108,6 +108,8 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private string? _lastCaptureError;
     private long _captureErrorCount;
     private long _framesCaptured;
+    private int _streamError; // 0 = capture healthy, 1 = capture failing (broadcast as {"type":"stream"})
+    private string? _streamErrorMessage;
 
     // Shared latest frame (captured once per tick, fanned out to every connection).
     private readonly object _frameGate = new();
@@ -1003,8 +1005,19 @@ public sealed class RiftDeskServer : IAsyncDisposable
             if (!await SendAsync(conn, Encoding.UTF8.GetBytes(welcome), WebSocketMessageType.Text, ct).ConfigureAwait(false))
                 return;
 
+            // Tell the client up front whether the host's screen capture is working (so a failure shows the real reason).
+            var failing = Volatile.Read(ref _streamError) != 0;
+            var streamStatus = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                type = "stream",
+                ok = !failing,
+                message = failing ? _streamErrorMessage : null,
+            }, JsonOpts);
+            if (!await SendAsync(conn, streamStatus, WebSocketMessageType.Text, ct).ConfigureAwait(false))
+                return;
+
             var receive = ReceiveLoopAsync(conn, ct);
-            var frames = FrameLoopAsync(conn, ct, size);
+            var frames = FrameLoopAsync(conn, ct);
             await receive.ConfigureAwait(false);
             linked.Cancel();
             try { await frames.ConfigureAwait(false); } catch { }
@@ -1746,7 +1759,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
         }
     }
 
-    private async Task FrameLoopAsync(Connection conn, CancellationToken ct, System.Drawing.Size size)
+    private async Task FrameLoopAsync(Connection conn, CancellationToken ct)
     {
         uint seq = 0;
         long lastGeneration = 0;
@@ -1779,6 +1792,8 @@ public sealed class RiftDeskServer : IAsyncDisposable
 
             lastGeneration = generation;
             seq = unchecked(seq + 1);
+            // Re-read the display size each frame so RDP/display resizes are reflected in the header immediately.
+            var size = _screen.DisplaySize;
             var frame = FrameProtocol.BuildFrame(seq, size.Width, size.Height, jpeg);
             if (!await SendAsync(conn, frame, WebSocketMessageType.Binary, ct).ConfigureAwait(false)) return;
             Interlocked.Increment(ref conn.FramesSent);
@@ -1816,11 +1831,27 @@ public sealed class RiftDeskServer : IAsyncDisposable
 
             var started = Stopwatch.GetTimestamp();
             byte[]? jpeg = null;
+            string? captureError = null;
             try { jpeg = _screen.CaptureJpeg(_options.JpegQuality); }
             catch (Exception ex)
             {
                 Interlocked.Increment(ref _captureErrorCount);
-                Volatile.Write(ref _lastCaptureError, ex.GetType().Name + ": " + ex.Message);
+                captureError = ex.GetType().Name + ": " + ex.Message;
+            }
+
+            if (captureError != null)
+            {
+                Volatile.Write(ref _lastCaptureError, captureError);
+                _streamErrorMessage = captureError;
+                if (Interlocked.Exchange(ref _streamError, 1) == 0)
+                    BroadcastStreamStatus(false, captureError);
+            }
+            else
+            {
+                Volatile.Write(ref _lastCaptureError, null);
+                _streamErrorMessage = null;
+                if (Interlocked.Exchange(ref _streamError, 0) == 1)
+                    BroadcastStreamStatus(true, null);
             }
 
             if (jpeg != null && jpeg.Length > 0)
@@ -1865,6 +1896,16 @@ public sealed class RiftDeskServer : IAsyncDisposable
     }
 
     // ------------------------------------------------------------------ helpers
+
+    /// <summary>Pushes the screen-capture health state to every session socket (sent on changes and on connect).</summary>
+    private void BroadcastStreamStatus(bool ok, string? message)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { type = "stream", ok, message }, JsonOpts);
+        foreach (var c in SnapshotClients())
+        {
+            _ = SendAsync(c, bytes, WebSocketMessageType.Text, CancellationToken.None);
+        }
+    }
 
     private void RecordError(Exception ex)
     {

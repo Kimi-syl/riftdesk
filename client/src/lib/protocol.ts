@@ -3,7 +3,7 @@
  * client→server message builders. Mirrors docs/PROTOCOL.md.
  */
 
-export const PROTOCOL_VERSION = '0.2.0';
+export const PROTOCOL_VERSION = '0.2.1';
 export const DEFAULT_HOST_PORT = 47800;
 
 export const FRAME_HEADER_SIZE = 9;
@@ -150,6 +150,13 @@ export interface ClipboardSetResultMessage {
   requestId?: string;
 }
 
+/** Screen-capture health pushed by the host (on connect and whenever it changes). */
+export interface StreamStatusMessage {
+  type: 'stream';
+  ok: boolean;
+  message?: string;
+}
+
 export interface PongMessage {
   type: 'pong';
   t: number;
@@ -182,6 +189,7 @@ export type ServerMessage =
   | AudioStateMessage
   | ClipboardMessage
   | ClipboardSetResultMessage
+  | StreamStatusMessage
   | ServerErrorMessage
   | ServerShutdownMessage
   | UnknownServerMessage;
@@ -247,6 +255,11 @@ export function parseServerMessage(text: string): ServerMessage | null {
       const msg: ClipboardSetResultMessage = { type: 'clipboardSet', ok: obj.ok === true };
       if (typeof obj.error === 'string') msg.error = obj.error;
       if (typeof obj.requestId === 'string') msg.requestId = obj.requestId;
+      return msg;
+    }
+    case 'stream': {
+      const msg: StreamStatusMessage = { type: 'stream', ok: obj.ok !== false };
+      if (typeof obj.message === 'string' && obj.message) msg.message = obj.message;
       return msg;
     }
     case 'error':

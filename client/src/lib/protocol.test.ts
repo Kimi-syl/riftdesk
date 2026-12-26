@@ -191,6 +191,19 @@ describe('parseServerMessage', () => {
     });
   });
 
+  it('parses stream status messages', () => {
+    expect(parseServerMessage(JSON.stringify({ type: 'stream', ok: true }))).toEqual({ type: 'stream', ok: true });
+    expect(parseServerMessage(JSON.stringify({ type: 'stream', ok: false, message: 'BitBlt failed' }))).toEqual({
+      type: 'stream',
+      ok: false,
+      message: 'BitBlt failed',
+    });
+    expect(parseServerMessage(JSON.stringify({ type: 'stream', ok: false, message: '' }))).toEqual({
+      type: 'stream',
+      ok: false,
+    });
+  });
+
   it('marks unknown types and ignores malformed input', () => {
     expect(parseServerMessage(JSON.stringify({ type: 'frames' }))).toEqual({ type: 'unknown', rawType: 'frames' });
     expect(parseServerMessage('not json')).toBeNull();

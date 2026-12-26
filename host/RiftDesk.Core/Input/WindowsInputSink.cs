@@ -18,13 +18,18 @@ namespace RiftDesk.Core.Input;
 /// </summary>
 public sealed class WindowsInputSink : IInputSink
 {
-    private readonly Rectangle _displayBounds;
+    private Rectangle _displayBounds;
+    private readonly int _displayIndex = -1;
 
     /// <summary>Uses the primary display for absolute coordinate mapping.</summary>
     public WindowsInputSink() : this(DisplayInfo.GetPrimary()) { }
 
     /// <summary>Uses display <paramref name="displayIndex"/> (same indexing as <c>--display</c>).</summary>
-    public WindowsInputSink(int displayIndex) : this(DisplayInfo.GetByIndex(displayIndex)) { }
+    public WindowsInputSink(int displayIndex)
+    {
+        _displayIndex = displayIndex;
+        _displayBounds = DisplayInfo.GetByIndex(displayIndex).Bounds;
+    }
 
     /// <summary>Uses an explicit display rectangle (physical pixels) for absolute coordinate mapping.</summary>
     public WindowsInputSink(DisplayInfo display)
@@ -33,13 +38,35 @@ public sealed class WindowsInputSink : IInputSink
         _displayBounds = display.Bounds;
     }
 
+    /// <summary>Current display rectangle; follows resolution/rotation changes when constructed by display index.</summary>
+    private Rectangle CurrentDisplayBounds()
+    {
+        if (_displayIndex >= 0)
+        {
+            try
+            {
+                var bounds = DisplayInfo.GetByIndex(_displayIndex).Bounds;
+                if (bounds.Width > 0 && bounds.Height > 0)
+                {
+                    _displayBounds = bounds;
+                    return bounds;
+                }
+            }
+            catch
+            {
+                // Keep the last known bounds during a transient display mode switch.
+            }
+        }
+        return _displayBounds;
+    }
+
     /// <summary>Number of <c>SendInput</c> calls that did not inject all events.</summary>
     public int FailedSendCount { get; private set; }
 
     /// <summary>Win32 error code of the most recent failed <c>SendInput</c> call (0 when the last call succeeded).</summary>
     public int LastError { get; private set; }
 
-    public Rectangle DisplayBounds => _displayBounds;
+    public Rectangle DisplayBounds => CurrentDisplayBounds();
 
     // ------------------------------------------------------------------ keys
 
@@ -81,7 +108,7 @@ public sealed class WindowsInputSink : IInputSink
     {
         GetVirtualScreen(out int vx, out int vy, out int vw, out int vh);
         var virtualScreen = new Rectangle(vx, vy, vw, vh);
-        var (ax, ay) = InputCoordinates.MapToAbsolute(x, y, _displayBounds, virtualScreen);
+        var (ax, ay) = InputCoordinates.MapToAbsolute(x, y, CurrentDisplayBounds(), virtualScreen);
         SendMouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay, 0);
     }
 

@@ -142,8 +142,9 @@ internal sealed class RDButton : Control
         if (border != Color.Empty) Draw.StrokeRound(g, r, 9f, border);
 
         var font = Font;
+        float scale = Math.Max(1f, DeviceDpi / 96f);
         int tw = Draw.MeasureW(g, Text, font);
-        int iconW = string.IsNullOrEmpty(Icon) ? 0 : 18;
+        int iconW = string.IsNullOrEmpty(Icon) ? 0 : (int)MathF.Round(18 * scale);
         float total = iconW + tw;
         float x = (Width - total) / 2f;
         if (!string.IsNullOrEmpty(Icon))
@@ -261,7 +262,7 @@ internal sealed class QrView : Control
         Draw.FillRound(g, panel, 12f, Color.FromArgb(0xea, 0xf0, 0xf7));
         if (_bitmap != null)
         {
-            int pad = 9;
+            int pad = Math.Max(9, (int)MathF.Round(9f * Width / 124f));
             var target = new Rectangle(pad, pad, Width - pad * 2, Height - pad * 2);
             // Integer-scale nearest neighbour keeps modules crisp.
             int scale = Math.Max(1, Math.Min(target.Width / _bitmap.Width, target.Height / _bitmap.Height));

@@ -32,7 +32,7 @@ internal sealed class HostArgs
 
     public string HelpText =>
         """
-        RiftDesk.Host 0.2.0 — Windows host for RiftDesk (remote play for your PC)
+        RiftDesk.Host 0.2.1 — Windows host for RiftDesk (remote play for your PC)
 
         Usage: RiftDesk.Host.exe [options]
           (no --headless)         start the dark control panel (WinForms UI)

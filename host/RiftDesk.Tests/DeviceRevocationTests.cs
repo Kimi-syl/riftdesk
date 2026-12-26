@@ -47,8 +47,8 @@ public class DeviceRevocationTests
             Assert.Null(server.Pairing.Authenticate(phone));
             Assert.NotNull(server.Pairing.Authenticate(tablet));
 
-            // Tablet still receives screen frames after the revocation.
-            var frame = await ReceiveNextAsync(tabletWs);
+            // Tablet still receives screen frames after the revocation (skip the up-front stream status text).
+            var frame = await ReceiveBinaryAsync(tabletWs);
             Assert.Equal(WebSocketMessageType.Binary, frame.Type);
 
             // Revoking an unknown id is a harmless no-op.
@@ -180,6 +180,18 @@ public class DeviceRevocationTests
             ms.Write(buffer, 0, result.Count);
             if (result.EndOfMessage) return (result.MessageType, ms.ToArray());
         }
+    }
+
+    private static async Task<(WebSocketMessageType Type, byte[] Data)> ReceiveBinaryAsync(ClientWebSocket ws, int timeoutSeconds = 5)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
+        while (DateTime.UtcNow < deadline)
+        {
+            var message = await ReceiveNextAsync(ws, timeoutSeconds);
+            if (message.Type == WebSocketMessageType.Close) return message;
+            if (message.Type == WebSocketMessageType.Binary) return message;
+        }
+        throw new TimeoutException("Did not receive a binary screen frame.");
     }
 
     private static async Task<string> ReceiveTextAsync(ClientWebSocket ws, string mustContain, int timeoutSeconds = 5)

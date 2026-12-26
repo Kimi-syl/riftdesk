@@ -70,7 +70,7 @@ Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127
 
 ```powershell
 Invoke-RestMethod http://localhost:47800/api/hello
-# -> service=riftdesk, version=0.2.0, hostName=..., pairing=True, pinLength=6
+# -> service=riftdesk, version=0.2.1, hostName=..., pairing=True, pinLength=6
 ```
 
 ---
@@ -353,13 +353,15 @@ Operational tips:
 | Keys seem stuck | Press **Release all keys** in the client (Settings) or toggle **Allow remote keyboard & mouse** off/on on the host; the host auto-releases on disconnect/pause/timeout. If the host process was force-killed, Windows releases physical keys on process exit. |
 | Keys/mouse do nothing in a game | The host may have input paused; the game may block synthetic input (exclusive raw input / anti-cheat) - see limitations in the README. Test with Notepad first. |
 | Everything is slow / laggy | Wi-Fi congestion or a high-resolution display: lower `--fps` (e.g. 8) or `--quality` (e.g. 40-50). |
-| Host log has no PIN/token | By design: PINs and tokens are never logged. |
+| Client shows "Waiting for the host's screen…" or "Screen capture error on the host: …" | From 0.2.1 the host re-checks the display size on every frame and rebuilds its capture resources after display changes or a failed `BitBlt`, so RDP window resizes, rotation and monitor mode switches recover automatically. If the error persists, the desktop of the Windows session the host runs in is unavailable (locked screen, disconnected/minimized RDP session, or a different signed-in console user) - keep that session active and unlocked. Check `%LOCALAPPDATA%\RiftDesk\host.log` (or the `--log-file` path) for `screen capture failed:` / `recovered` lines. An RDP session never captures the physical console of another signed-in user. |
+| Host window looks tiny / overlapping on a high-DPI laptop | Fixed in 0.2.1: the window scales with Windows display scaling and shrinks proportionally to fit the screen if needed. Make sure you are running the 0.2.1+ `RiftDesk.Host.exe`. |
+| Host log has no PIN/token | By design: PINs and tokens are never logged. UI mode also writes `host.log` in the data dir (start-up, clients connecting/disconnecting, screen-capture errors) to help diagnose connection issues. |
 
 ---
 
 ## LAN vs internet: the warning
 
-RiftDesk 0.2.0 is designed for a **trusted local network** or a **private overlay network (Tailscale/WireGuard)**.
+RiftDesk 0.2.1 is designed for a **trusted local network** or a **private overlay network (Tailscale/WireGuard)**.
 
 - **Do not** create a router port-forward for 47800.
 - **Do not** use `tailscale funnel` or any public tunnel to expose the host unless you add your own authentication layer in front and understand the risk.

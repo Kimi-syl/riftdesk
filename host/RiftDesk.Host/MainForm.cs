@@ -14,12 +14,30 @@ namespace RiftDesk.Host;
 /// </summary>
 internal sealed class MainForm : Form
 {
-    // Fixed 96-DPI layout (560 x 932). AutoScaleMode.None so the hand-placed coordinates stay exact.
+    // Design layout at 96 DPI = 560 x 932 logical units. Everything is multiplied by _scale (DeviceDpi / 96) so
+    // the panel keeps the same proportions and readability at 125 %, 150 %, 200 % and higher Windows scaling.
     private const int W = 560, H = 932;
     private static readonly Rectangle CardDevices = new(22, 80, 516, 168);
     private static readonly Rectangle CardConnect = new(22, 260, 516, 252);
     private static readonly Rectangle CardTailscale = new(22, 524, 516, 112);
     private static readonly Rectangle CardControls = new(22, 648, 516, 196);
+
+    private static readonly Rectangle RectCopy = new(436, 296, 84, 40);
+    private static readonly Rectangle RectNewPin = new(40, 450, 124, 34);
+    private static readonly Rectangle RectDevices = new(248, 200, 124, 34);
+    private static readonly Rectangle RectDisconnect = new(380, 200, 140, 34);
+    private static readonly Rectangle RectApply = new(436, 766, 84, 32);
+    private static readonly Rectangle RectDisplay = new(296, 766, 132, 32);
+    private static readonly Rectangle RectOpen = new(22, 860, 156, 36);
+    private static readonly Rectangle RectQuit = new(442, 860, 96, 36);
+    private static readonly Rectangle RectTailscale = new(342, 554, 174, 34);
+    private static readonly Rectangle RectToggleInput = new(474, 672, 46, 26);
+    private static readonly Rectangle RectToggleAudio = new(474, 704, 46, 26);
+    private static readonly Rectangle RectFps = new(72, 772, 46, 24);
+    private static readonly Rectangle RectQuality = new(184, 772, 46, 24);
+    private static readonly Rectangle RectQr = new(396, 348, 124, 124);
+
+    private float _scale = 1f;
 
     private readonly HostArgs _args;
     private readonly RiftDeskOptions _baseOptions;
@@ -41,6 +59,9 @@ internal sealed class MainForm : Form
     private ContextMenuStrip _trayMenu = null!;
     private ToolStripMenuItem _trayStartup = null!;
     private ToolStripMenuItem _trayClipboard = null!;
+    private LogSink? _log;
+    private string? _loggedCaptureError;
+    private int _loggedClientCount = -1;
 
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 250 };
 
@@ -65,13 +86,24 @@ internal sealed class MainForm : Form
         _baseOptions = args.ToOptions();
         _displays = DisplayInfo.GetAll();
         _displayIndex = _displays.Count == 0 ? 0 : Math.Clamp(_baseOptions.DisplayIndex, 0, _displays.Count - 1);
+        _scale = DetectScale(W, H);
+        try
+        {
+            var logFile = !string.IsNullOrWhiteSpace(args.LogFile) ? args.LogFile : Path.Combine(_baseOptions.DataDirectory, "host.log");
+            _log = new LogSink(logFile, console: false);
+        }
+        catch
+        {
+            _log = null;
+        }
+        _log?.Line($"UI starting: RiftDesk {RiftDeskOptions.ProductVersion} - DPI scale {_scale:0.##} - data {_baseOptions.DataDirectory}");
 
         Text = "RiftDesk";
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         MinimizeBox = true;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(W, H);
+        ClientSize = new Size(S(W), S(H));
         BackColor = Theme.Bg;
         ForeColor = Theme.Text;
         AutoScaleMode = AutoScaleMode.None;
@@ -84,6 +116,58 @@ internal sealed class MainForm : Form
         BuildControls();
         BuildTray();
         _timer.Tick += (_, _) => UpdateUi();
+    }
+
+    // ---------------------------------------------------------------- DPI scaling helpers
+
+    /// <summary>
+    /// Layout scale = Windows DPI scale, capped so the whole window still fits inside the primary working area
+    /// (at 200 % DPI on a 2360x1552 display the full 932-unit design would otherwise be taller than the screen).
+    /// </summary>
+    private static float DetectScale(int designWidth, int designHeight, float? dpiScaleOverride = null)
+    {
+        float dpiScale = dpiScaleOverride ?? 1f;
+        if (dpiScaleOverride == null)
+        {
+            try
+            {
+                using var g = Graphics.FromHwnd(IntPtr.Zero);
+                dpiScale = g.DpiX / 96f;
+            }
+            catch
+            {
+                dpiScale = 1f;
+            }
+        }
+        dpiScale = Math.Clamp(dpiScale, 1f, 4f);
+        try
+        {
+            var area = Screen.PrimaryScreen?.WorkingArea;
+            if (area is { Width: > 0, Height: > 0 })
+            {
+                // Reserve room for the title bar and window borders.
+                float fitW = (area.Value.Width - 24f) / (designWidth + 16f);
+                float fitH = (area.Value.Height - 24f) / (designHeight + 56f);
+                float fit = MathF.Min(fitW, fitH);
+                if (fit > 0f) dpiScale = MathF.Min(dpiScale, fit);
+            }
+        }
+        catch { /* keep DPI scale */ }
+        return Math.Clamp(dpiScale, 0.5f, 4f);
+    }
+
+    private int S(int v) => (int)MathF.Round(v * _scale, MidpointRounding.AwayFromZero);
+    private Point P(int x, int y) => new(S(x), S(y));
+    private Rectangle R(int x, int y, int w, int h) => new(S(x), S(y), S(w), S(h));
+    private Rectangle R(Rectangle logical) => R(logical.X, logical.Y, logical.Width, logical.Height);
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        _scale = DetectScale(W, H, e.DeviceDpiNew / 96f);
+        try { Bounds = e.SuggestedRectangle; } catch { /* keep bounds */ }
+        ApplyLayout();
+        Invalidate(true);
     }
 
     private string PrimaryUrl
@@ -100,52 +184,88 @@ internal sealed class MainForm : Form
 
     private void BuildControls()
     {
-        _btnCopy = AddButton("Copy", ButtonStyle.Secondary, "\uE8C8", new Rectangle(436, 296, 84, 40), () => CopyUrl());
-        _btnNewPin = AddButton("New PIN", ButtonStyle.Secondary, "\uE72C", new Rectangle(40, 450, 124, 34), NewPin);
-        _btnDevices = AddButton("Paired (0)", ButtonStyle.Secondary, "\uE77B", new Rectangle(248, 200, 124, 34), OpenDevicesDialog);
-        _btnDisconnect = AddButton("Disconnect all", ButtonStyle.Danger, "\uE8CD", new Rectangle(380, 200, 140, 34), () => _ = DisconnectAllAsync());
-        _btnApply = AddButton("Apply", ButtonStyle.Secondary, "\uE73E", new Rectangle(436, 766, 84, 32), () => _ = ApplyAsync());
-        _btnDisplay = AddButton(DisplayLabel(), ButtonStyle.Secondary, string.Empty, new Rectangle(296, 766, 132, 32), CycleDisplay);
+        _btnCopy = AddButton("Copy", ButtonStyle.Secondary, "\uE8C8", RectCopy, () => CopyUrl());
+        _btnNewPin = AddButton("New PIN", ButtonStyle.Secondary, "\uE72C", RectNewPin, NewPin);
+        _btnDevices = AddButton("Paired (0)", ButtonStyle.Secondary, "\uE77B", RectDevices, OpenDevicesDialog);
+        _btnDisconnect = AddButton("Disconnect all", ButtonStyle.Danger, "\uE8CD", RectDisconnect, () => _ = DisconnectAllAsync());
+        _btnApply = AddButton("Apply", ButtonStyle.Secondary, "\uE73E", RectApply, () => _ = ApplyAsync());
+        _btnDisplay = AddButton(DisplayLabel(), ButtonStyle.Secondary, string.Empty, RectDisplay, CycleDisplay);
         _btnDisplay.Font = Theme.Small;
-        _btnOpen = AddButton("Open web client", ButtonStyle.Primary, "\uE774", new Rectangle(22, 860, 156, 36), OpenWebClient);
+        _btnOpen = AddButton("Open web client", ButtonStyle.Primary, "\uE774", RectOpen, OpenWebClient);
         _btnOpen.Backdrop = Theme.Bg;
-        _btnQuit = AddButton("Quit", ButtonStyle.Danger, "\uE7E8", new Rectangle(442, 860, 96, 36), ExitFromTray);
+        _btnQuit = AddButton("Quit", ButtonStyle.Danger, "\uE7E8", RectQuit, ExitFromTray);
         _btnQuit.Backdrop = Theme.Bg;
-        _btnTailscale = AddButton("Retry Tailscale", ButtonStyle.Secondary, "\uE72C", new Rectangle(342, 554, 174, 34), () => _ = RetryTailscaleAsync());
+        _btnTailscale = AddButton("Retry Tailscale", ButtonStyle.Secondary, "\uE72C", RectTailscale, () => _ = RetryTailscaleAsync());
 
-        _toggle = new RDToggle { Location = new Point(474, 660), Enabled = false };
+        _toggle = new RDToggle { Enabled = false };
         _toggle.CheckedChanged += (_, _) => OnToggleChanged();
         Controls.Add(_toggle);
 
-        _toggleAudio = new RDToggle { Location = new Point(474, 704), Enabled = false };
+        _toggleAudio = new RDToggle { Enabled = false };
         _toggleAudio.CheckedChanged += (_, _) => OnAudioToggleChanged();
         Controls.Add(_toggleAudio);
 
-        _numFps = AddNumeric(2, 30, _baseOptions.Fps, new Rectangle(72, 772, 46, 24));
-        _numQuality = AddNumeric(20, 95, _baseOptions.JpegQuality, new Rectangle(184, 772, 46, 24));
+        _numFps = AddNumeric(2, 30, _baseOptions.Fps, RectFps);
+        _numQuality = AddNumeric(20, 95, _baseOptions.JpegQuality, RectQuality);
 
-        _qr = new QrView { Location = new Point(396, 348) };
+        _qr = new QrView();
         Controls.Add(_qr);
 
+        ApplyLayout();
         SetButtonsEnabled(false);
     }
 
-    private RDButton AddButton(string text, ButtonStyle style, string icon, Rectangle bounds, Action onClick)
+    /// <summary>Positions every child control from the 96-DPI design rectangles using the current _scale.</summary>
+    private void ApplyLayout()
     {
-        var b = new RDButton { Text = text, Style = style, Icon = icon, Bounds = bounds };
+        if (_btnCopy == null) return;
+        _btnCopy.Bounds = R(RectCopy);
+        _btnNewPin.Bounds = R(RectNewPin);
+        _btnDevices.Bounds = R(RectDevices);
+        _btnDisconnect.Bounds = R(RectDisconnect);
+        _btnApply.Bounds = R(RectApply);
+        _btnDisplay.Bounds = R(RectDisplay);
+        _btnOpen.Bounds = R(RectOpen);
+        _btnQuit.Bounds = R(RectQuit);
+        _btnTailscale.Bounds = R(RectTailscale);
+        _toggle.Bounds = R(RectToggleInput);
+        _toggleAudio.Bounds = R(RectToggleAudio);
+        _numFps.Bounds = R(RectFps);
+        _numQuality.Bounds = R(RectQuality);
+        _qr.Bounds = R(RectQr);
+
+        // Scale fonts explicitly so they stay proportional to the layout even when _scale is capped to fit the screen.
+        Font = UiFonts.Get(Theme.Body, _scale);
+        var buttonFont = UiFonts.Get(Theme.Button, _scale);
+        _btnCopy.Font = buttonFont;
+        _btnNewPin.Font = buttonFont;
+        _btnDevices.Font = buttonFont;
+        _btnDisconnect.Font = buttonFont;
+        _btnApply.Font = buttonFont;
+        _btnOpen.Font = buttonFont;
+        _btnQuit.Font = buttonFont;
+        _btnTailscale.Font = buttonFont;
+        _btnDisplay.Font = UiFonts.Get(Theme.Small, _scale);
+        _numFps.Font = UiFonts.Get(Theme.Small, _scale);
+        _numQuality.Font = UiFonts.Get(Theme.Small, _scale);
+    }
+
+    private RDButton AddButton(string text, ButtonStyle style, string icon, Rectangle logicalBounds, Action onClick)
+    {
+        var b = new RDButton { Text = text, Style = style, Icon = icon, Bounds = R(logicalBounds) };
         b.Click += (_, _) => onClick();
         Controls.Add(b);
         return b;
     }
 
-    private NumericUpDown AddNumeric(int min, int max, int value, Rectangle bounds)
+    private NumericUpDown AddNumeric(int min, int max, int value, Rectangle logicalBounds)
     {
         var n = new NumericUpDown
         {
             Minimum = min,
             Maximum = max,
             Value = Math.Clamp(value, min, max),
-            Bounds = bounds,
+            Bounds = R(logicalBounds),
             BorderStyle = BorderStyle.None,
             BackColor = Theme.Surface2,
             ForeColor = Theme.Text,
@@ -153,6 +273,7 @@ internal sealed class MainForm : Form
             TextAlign = HorizontalAlignment.Center,
             TabStop = false,
         };
+        try { n.AutoSize = false; } catch { /* keep default sizing */ }
         Controls.Add(n);
         return n;
     }
@@ -234,6 +355,7 @@ internal sealed class MainForm : Form
         _stopInProgress = true;
         _timer.Stop();
         try { await _server.StopAsync(); } catch { /* ignore */ }
+        _log?.Line("host stopped");
         _closing = true;
         Close();
     }
@@ -244,6 +366,8 @@ internal sealed class MainForm : Form
         _timer.Dispose();
         try { _tray.Visible = false; _tray.Dispose(); } catch { /* ignore */ }
         try { _trayMenu.Dispose(); } catch { /* ignore */ }
+        try { _log?.Line("UI closing"); _log?.Dispose(); } catch { /* ignore */ }
+        _log = null;
         var s = _server;
         _server = null;
         if (s != null)
@@ -263,11 +387,15 @@ internal sealed class MainForm : Form
                 try { await server.DisposeAsync(); } catch { /* ignore */ }
                 return;
             }
+            _log?.Line($"host listening on {server.LocalUrl}" +
+                       (server.LanUrls.Count > 0 ? " (LAN: " + string.Join(", ", server.LanUrls) + ")" : string.Empty) +
+                       $" · display {server.Screen.DisplaySize.Width}x{server.Screen.DisplaySize.Height} · fps {options.Fps} · quality {options.JpegQuality}");
             AttachServer(server);
         }
         catch (Exception ex)
         {
             _lastError = ex.Message;
+            _log?.Error("host failed to start: " + ex.Message);
             UpdateUi();
         }
     }
@@ -598,6 +726,31 @@ internal sealed class MainForm : Form
             if (_tray != null && _tray.Text != trayText) _tray.Text = trayText;
         }
         catch { /* tray unavailable */ }
+
+        // Lightweight diagnostics in <data-dir>\host.log (or --log-file): connect/disconnect and capture health.
+        if (s != null)
+        {
+            if (s.Clients.Count != _loggedClientCount)
+            {
+                _loggedClientCount = s.Clients.Count;
+                var names = s.Clients.Count > 0 ? " (" + string.Join(", ", s.Clients.Select(c => c.ClientName)) + ")" : string.Empty;
+                _log?.Line($"clients: {s.Clients.Count} connected{names}");
+            }
+            var captureError = s.LastCaptureError;
+            if (!string.Equals(captureError, _loggedCaptureError, StringComparison.Ordinal))
+            {
+                _loggedCaptureError = captureError;
+                if (captureError != null)
+                {
+                    _log?.Error("screen capture failed: " + captureError);
+                    _log?.Line($"display: {s.Screen.DisplaySize.Width}x{s.Screen.DisplaySize.Height} · frames captured {s.FramesCaptured}");
+                }
+                else
+                {
+                    _log?.Line("screen capture recovered");
+                }
+            }
+        }
         if (_copyResetAt != default && DateTime.UtcNow >= _copyResetAt)
         {
             _copyResetAt = default;
@@ -619,13 +772,22 @@ internal sealed class MainForm : Form
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
-        PaintBackdrop(g);
-        PaintHeader(g);
-        PaintDevices(g);
-        PaintConnect(g);
-        PaintTailscale(g);
-        PaintControls(g);
-        PaintFooter(g);
+        var previousScale = Draw.Scale;
+        Draw.Scale = _scale;
+        try
+        {
+            PaintBackdrop(g);
+            PaintHeader(g);
+            PaintDevices(g);
+            PaintConnect(g);
+            PaintTailscale(g);
+            PaintControls(g);
+            PaintFooter(g);
+        }
+        finally
+        {
+            Draw.Scale = previousScale;
+        }
     }
 
     private void PaintTailscale(Graphics g)
@@ -676,29 +838,30 @@ internal sealed class MainForm : Form
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
     }
 
-    private static void PaintBackdrop(Graphics g)
+    private void PaintBackdrop(Graphics g)
     {
-        using (var b = new SolidBrush(Theme.Bg)) g.FillRectangle(b, 0, 0, W, H);
+        float s = _scale;
+        using (var b = new SolidBrush(Theme.Bg)) g.FillRectangle(b, 0, 0, W * s, H * s);
         // Soft lime glow behind the header, faint cyan glow bottom-right.
         using (var path = new GraphicsPath())
         {
-            path.AddEllipse(-200, -220, 620, 560);
+            path.AddEllipse(-200 * s, -220 * s, 620 * s, 560 * s);
             using var pgb = new PathGradientBrush(path)
             {
                 CenterColor = Color.FromArgb(34, 0xc8, 0xff, 0x4d),
                 SurroundColors = new[] { Color.FromArgb(0, 0xc8, 0xff, 0x4d) },
-                CenterPoint = new PointF(90, 40),
+                CenterPoint = new PointF(90 * s, 40 * s),
             };
             g.FillPath(pgb, path);
         }
         using (var path = new GraphicsPath())
         {
-            path.AddEllipse(300, 420, 520, 520);
+            path.AddEllipse(300 * s, 420 * s, 520 * s, 520 * s);
             using var pgb = new PathGradientBrush(path)
             {
                 CenterColor = Color.FromArgb(16, 0x5c, 0xe1, 0xe6),
                 SurroundColors = new[] { Color.FromArgb(0, 0x5c, 0xe1, 0xe6) },
-                CenterPoint = new PointF(540, 700),
+                CenterPoint = new PointF(540 * s, 700 * s),
             };
             g.FillPath(pgb, path);
         }
@@ -792,7 +955,7 @@ internal sealed class MainForm : Form
         {
             var c = s.Clients[i];
             int y = 146 + i * 24;
-            using (var b = new SolidBrush(Theme.Lime)) g.FillEllipse(b, 40, y + 8, 8, 8);
+            using (var b = new SolidBrush(Theme.Lime)) g.FillEllipse(b, S(40), S(y + 8), S(8), S(8));
             Draw.TextIn(g, c.ClientName, Theme.BodyBold, Theme.Text, new Rectangle(56, y, 250, 24),
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             var right = ShortAddress(c.RemoteAddress) + "  ·  " + FormatDuration(now - c.ConnectedAt);
@@ -854,9 +1017,9 @@ internal sealed class MainForm : Form
         Draw.FillRound(g, CardControls, 16f, Theme.Surface);
         Draw.StrokeRound(g, new RectangleF(CardControls.X + 0.5f, CardControls.Y + 0.5f, CardControls.Width - 1f, CardControls.Height - 1f), 16f, Theme.Border);
 
-        Draw.Text(g, "CONTROLS", Theme.Caps, Theme.Muted, 40, 663);
-        Draw.Text(g, "Allow remote keyboard & mouse", Theme.Body, Theme.Text, 40, 664);
-        Draw.Text(g, "When off, every held key and button is released immediately.", Theme.Small, Theme.Dim, 40, 690);
+        Draw.Text(g, "CONTROLS", Theme.Caps, Theme.Muted, 40, 660);
+        Draw.Text(g, "Allow remote keyboard & mouse", Theme.Body, Theme.Text, 40, 677);
+        Draw.Text(g, "When off, every held key and button is released immediately.", Theme.Small, Theme.Dim, 40, 694);
 
         var s = _server;
         Draw.Text(g, "Share system audio", Theme.Body, Theme.Text, 40, 708);
@@ -887,10 +1050,10 @@ internal sealed class MainForm : Form
             audioLine = "Ready · WASAPI loopback starts when a device turns sound on.";
             audioColor = Theme.Dim;
         }
-        Draw.TextIn(g, audioLine, Theme.Small, audioColor, new Rectangle(40, 733, 482, 18),
+        Draw.TextIn(g, audioLine, Theme.Small, audioColor, new Rectangle(40, 728, 482, 18),
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
-        Draw.Divider(g, 40, 520, 760);
+        Draw.Divider(g, 40, 520, 756);
 
         Draw.Text(g, "FPS", Theme.Small, Theme.Muted, 40, 777);
         Draw.Text(g, "Quality", Theme.Small, Theme.Muted, 132, 777);

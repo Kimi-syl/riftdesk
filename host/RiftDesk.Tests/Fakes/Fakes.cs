@@ -106,6 +106,9 @@ public sealed class FakeScreenSource : IScreenSource
     // Minimal JPEG-like payload: SOI + APP0 (JFIF) + EOI. Enough for header/marker assertions.
     private static readonly byte[] Jpeg = BuildFakeJpeg();
 
+    /// <summary>When true, <see cref="CaptureJpeg"/> throws to simulate a failing host capture.</summary>
+    public bool Fail { get; set; }
+
     public Size DisplaySize => new(Width, Height);
 
     public int CaptureCount => Volatile.Read(ref _captures);
@@ -113,6 +116,7 @@ public sealed class FakeScreenSource : IScreenSource
     public byte[] CaptureJpeg(int quality)
     {
         Interlocked.Increment(ref _captures);
+        if (Fail) throw new InvalidOperationException("test capture failure");
         return (byte[])Jpeg.Clone();
     }
 

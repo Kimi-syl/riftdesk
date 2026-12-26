@@ -16,12 +16,15 @@ namespace RiftDesk.Core.Capture;
 /// </list>
 /// All GDI handles are created once per instance and released by <see cref="Dispose"/>.
 /// <see cref="CaptureJpeg"/> is safe to call repeatedly and from multiple threads (serialized).
+/// The display size is re-checked on every capture and the GDI resources are rebuilt when the display
+/// changes (RDP window resizes, rotation, monitor mode switches) or when BitBlt fails transiently.
 /// </summary>
 public sealed class GdiScreenSource : IScreenSource
 {
     private readonly object _gate = new();
-    private readonly Rectangle _bounds;
-    private readonly int _stride;
+    private readonly int _displayIndex;
+    private Rectangle _bounds;
+    private int _stride;
     private IntPtr _screenDc;
     private IntPtr _memDc;
     private IntPtr _dib;
@@ -31,14 +34,23 @@ public sealed class GdiScreenSource : IScreenSource
 
     public GdiScreenSource(int displayIndex = 0)
     {
+        _displayIndex = displayIndex;
         var display = DisplayInfo.GetByIndex(displayIndex);
         _bounds = display.Bounds;
         _stride = _bounds.Width * 4;
         DisplaySize = new Size(_bounds.Width, _bounds.Height);
-        CreateResources();
+        try
+        {
+            CreateResourcesLocked();
+        }
+        catch
+        {
+            ReleaseResourcesLocked();
+            throw;
+        }
     }
 
-    public Size DisplaySize { get; }
+    public Size DisplaySize { get; private set; }
 
     public byte[] CaptureJpeg(int quality)
     {
@@ -47,19 +59,21 @@ public sealed class GdiScreenSource : IScreenSource
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            if (!BitBlt(_memDc, 0, 0, _bounds.Width, _bounds.Height, _screenDc, _bounds.Left, _bounds.Top, SRCCOPY | CAPTUREBLT))
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "BitBlt of the display failed.");
-
-            DrawCursorLocked();
-
-            // Wrap the DIB section's pixels (no copy) and let GDI+ encode the JPEG.
-            using var bitmap = new Bitmap(_bounds.Width, _bounds.Height, _stride, PixelFormat.Format32bppRgb, _bits);
-            using var stream = new MemoryStream(Math.Max(4096, _bounds.Width * _bounds.Height / 8));
-            var encoder = GetJpegEncoder();
-            using var parameters = new EncoderParameters(1);
-            parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
-            bitmap.Save(stream, encoder, parameters);
-            return stream.ToArray();
+            // Follow display mode changes (RDP resize, rotation, resolution change) instead of capturing stale bounds.
+            RefreshDisplayLocked();
+            try
+            {
+                return CaptureOnceLocked(quality);
+            }
+            catch (Win32Exception)
+            {
+                // The desktop surface can vanish or be recreated transiently (RDP resize / session transition,
+                // lock screen, DWM restart). Rebuild the resources and retry once before reporting an error.
+                RefreshBoundsOnlyLocked();
+                ReleaseResourcesLocked();
+                CreateResourcesLocked();
+                return CaptureOnceLocked(quality);
+            }
         }
     }
 
@@ -69,22 +83,62 @@ public sealed class GdiScreenSource : IScreenSource
         {
             if (_disposed) return;
             _disposed = true;
-
-            if (_memDc != IntPtr.Zero)
-            {
-                if (_oldBitmap != IntPtr.Zero) { SelectObject(_memDc, _oldBitmap); _oldBitmap = IntPtr.Zero; }
-                DeleteDC(_memDc);
-                _memDc = IntPtr.Zero;
-            }
-            if (_dib != IntPtr.Zero) { DeleteObject(_dib); _dib = IntPtr.Zero; }
-            if (_screenDc != IntPtr.Zero) { ReleaseDC(IntPtr.Zero, _screenDc); _screenDc = IntPtr.Zero; }
-            _bits = IntPtr.Zero;
+            ReleaseResourcesLocked();
         }
     }
 
     // ------------------------------------------------------------------ internals
 
-    private void CreateResources()
+    private void RefreshDisplayLocked()
+    {
+        if (!RefreshBoundsOnlyLocked()) return;
+        ReleaseResourcesLocked();
+        CreateResourcesLocked();
+    }
+
+    /// <summary>Updates _bounds/_stride/DisplaySize from the current monitor layout. Returns true when they changed.</summary>
+    private bool RefreshBoundsOnlyLocked()
+    {
+        DisplayInfo display;
+        try
+        {
+            display = DisplayInfo.GetByIndex(_displayIndex);
+        }
+        catch
+        {
+            return false;
+        }
+        if (display.Bounds == _bounds) return false;
+        _bounds = display.Bounds;
+        _stride = _bounds.Width * 4;
+        DisplaySize = new Size(_bounds.Width, _bounds.Height);
+        return true;
+    }
+
+    private byte[] CaptureOnceLocked(int quality)
+    {
+        if (_bounds.Width <= 0 || _bounds.Height <= 0)
+            throw new InvalidOperationException($"Display has an invalid size ({_bounds.Width}x{_bounds.Height}).");
+        if (_screenDc == IntPtr.Zero || _memDc == IntPtr.Zero || _bits == IntPtr.Zero)
+            throw new Win32Exception("Screen capture resources are not initialized.");
+
+        if (!BitBlt(_memDc, 0, 0, _bounds.Width, _bounds.Height, _screenDc, _bounds.Left, _bounds.Top, SRCCOPY | CAPTUREBLT)
+            && !BitBlt(_memDc, 0, 0, _bounds.Width, _bounds.Height, _screenDc, _bounds.Left, _bounds.Top, SRCCOPY))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "BitBlt of the display failed.");
+
+        DrawCursorLocked();
+
+        // Wrap the DIB section's pixels (no copy) and let GDI+ encode the JPEG.
+        using var bitmap = new Bitmap(_bounds.Width, _bounds.Height, _stride, PixelFormat.Format32bppRgb, _bits);
+        using var stream = new MemoryStream(Math.Max(4096, _bounds.Width * _bounds.Height / 8));
+        var encoder = GetJpegEncoder();
+        using var parameters = new EncoderParameters(1);
+        parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
+        bitmap.Save(stream, encoder, parameters);
+        return stream.ToArray();
+    }
+
+    private void CreateResourcesLocked()
     {
         if (_bounds.Width <= 0 || _bounds.Height <= 0)
             throw new InvalidOperationException($"Display has an invalid size ({_bounds.Width}x{_bounds.Height}).");
@@ -93,12 +147,7 @@ public sealed class GdiScreenSource : IScreenSource
         if (_screenDc == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "GetDC(desktop) failed.");
 
         _memDc = CreateCompatibleDC(_screenDc);
-        if (_memDc == IntPtr.Zero)
-        {
-            int err = Marshal.GetLastWin32Error();
-            Dispose();
-            throw new Win32Exception(err, "CreateCompatibleDC failed.");
-        }
+        if (_memDc == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateCompatibleDC failed.");
 
         var info = new BITMAPINFO
         {
@@ -116,20 +165,27 @@ public sealed class GdiScreenSource : IScreenSource
 
         _dib = CreateDIBSection(_memDc, ref info, DIB_RGB_COLORS, out _bits, IntPtr.Zero, 0);
         if (_dib == IntPtr.Zero || _bits == IntPtr.Zero)
-        {
-            int err = Marshal.GetLastWin32Error();
-            Dispose();
-            throw new Win32Exception(err, "CreateDIBSection failed.");
-        }
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateDIBSection failed.");
 
         _oldBitmap = SelectObject(_memDc, _dib);
         if (_oldBitmap == IntPtr.Zero || _oldBitmap == new IntPtr(-1))
         {
-            int err = Marshal.GetLastWin32Error();
             _oldBitmap = IntPtr.Zero;
-            Dispose();
-            throw new Win32Exception(err, "SelectObject(DIB) failed.");
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "SelectObject(DIB) failed.");
         }
+    }
+
+    private void ReleaseResourcesLocked()
+    {
+        if (_memDc != IntPtr.Zero)
+        {
+            if (_oldBitmap != IntPtr.Zero) { SelectObject(_memDc, _oldBitmap); _oldBitmap = IntPtr.Zero; }
+            DeleteDC(_memDc);
+            _memDc = IntPtr.Zero;
+        }
+        if (_dib != IntPtr.Zero) { DeleteObject(_dib); _dib = IntPtr.Zero; }
+        if (_screenDc != IntPtr.Zero) { ReleaseDC(IntPtr.Zero, _screenDc); _screenDc = IntPtr.Zero; }
+        _bits = IntPtr.Zero;
     }
 
     private void DrawCursorLocked()

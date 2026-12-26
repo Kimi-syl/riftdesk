@@ -1615,6 +1615,33 @@ svg {
   box-shadow: 0 0 0 3px rgba(200, 255, 77, 0.12);
 }
 
+.stage-waiting-error {
+  border-color: rgba(255, 92, 138, 0.5);
+  color: #ffb3c8;
+  white-space: normal;
+  max-width: min(88%, 560px);
+  text-align: left;
+}
+
+.stage-error-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 92%;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 92, 138, 0.45);
+  background: rgba(24, 8, 14, 0.86);
+  color: #ffb3c8;
+  font-size: 12.5px;
+  pointer-events: none;
+}
+
 /* stage */
 
 .stage {
