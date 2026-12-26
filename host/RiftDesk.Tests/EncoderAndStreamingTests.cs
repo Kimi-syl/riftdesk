@@ -162,10 +162,23 @@ public class EncoderAndStreamingTests
             var req = Encoding.UTF8.GetBytes("{\"type\":\"requestKeyframe\"}");
             await ws.SendAsync(req, WebSocketMessageType.Text, true, CancellationToken.None);
 
-            var frame2 = await ReceiveBinaryKindAsync(ws, FrameProtocol.KindH264);
-            Assert.True(FrameProtocol.TryParseH264(frame2, out var seq2, out _, out _, out var flags2, out _, out _));
+            // Drain any P-frame that was already queued before screen.Changed became false.
+            uint seq2 = seq1;
+            bool gotRequestedKeyframe = false;
+            var kfDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < kfDeadline)
+            {
+                var nextFrame = await ReceiveBinaryKindAsync(ws, FrameProtocol.KindH264);
+                Assert.True(FrameProtocol.TryParseH264(nextFrame, out var nextSeq, out _, out _, out var nextFlags, out _, out _));
+                if (nextSeq > seq1 && (nextFlags & FrameProtocol.H264FlagKeyframe) != 0)
+                {
+                    seq2 = nextSeq;
+                    gotRequestedKeyframe = true;
+                    break;
+                }
+            }
+            Assert.True(gotRequestedKeyframe, "Did not receive requested IDR keyframe after requestKeyframe.");
             Assert.True(seq2 > seq1);
-            Assert.NotEqual(0, flags2 & FrameProtocol.H264FlagKeyframe);
         }
         finally
         {
