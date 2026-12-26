@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -110,6 +111,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private long _framesCaptured;
     private int _streamError; // 0 = capture healthy, 1 = capture failing (broadcast as {"type":"stream"})
     private string? _streamErrorMessage;
+    private bool _timerResolutionRaised;
 
     // Shared latest frame (captured once per tick, fanned out to every connection).
     private readonly object _frameGate = new();
@@ -430,6 +432,10 @@ public sealed class RiftDeskServer : IAsyncDisposable
         _tailscale.SetTarget(Port, Scheme, localTarget);
         await _tailscale.StartAsync(ct).ConfigureAwait(false);
 
+        // Windows' default timer granularity is ~15.6 ms, which quantizes 30-60 fps pacing; ask for 1 ms
+        // resolution for the lifetime of the server (paired with timeEndPeriod in DisposeCoreAsync).
+        try { _timerResolutionRaised = TimeBeginPeriod(1) == 0; } catch { _timerResolutionRaised = false; }
+
         _pumpTask = Task.Run(() => PumpLoopAsync(_cts.Token));
         _watchdogTask = Task.Run(() => WatchdogLoopAsync(_cts.Token));
     }
@@ -511,9 +517,20 @@ public sealed class RiftDeskServer : IAsyncDisposable
         try { _pairing.Changed -= OnPairingChanged; } catch { }
         try { _arbiter.EnabledChanged -= OnInputEnabledChanged; } catch { }
         try { _pairing.Dispose(); } catch { }
+        if (_timerResolutionRaised)
+        {
+            _timerResolutionRaised = false;
+            try { TimeEndPeriod(1); } catch { }
+        }
         _cts.Dispose();
         await Task.CompletedTask.ConfigureAwait(false);
     }
+
+    [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+    private static extern uint TimeBeginPeriod(uint uMilliseconds);
+
+    [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
+    private static extern uint TimeEndPeriod(uint uMilliseconds);
 
     // ------------------------------------------------------------------ events
 

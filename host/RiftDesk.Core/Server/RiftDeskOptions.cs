@@ -5,7 +5,7 @@ namespace RiftDesk.Core.Server;
 /// <summary>Configuration for <see cref="RiftDeskServer"/> (protocol §1 and architecture "Core seams").</summary>
 public sealed class RiftDeskOptions
 {
-    public const string ProductVersion = "0.2.3";
+    public const string ProductVersion = "0.2.4";
     public const int DefaultPort = 47800;
     public const int DefaultTailscaleHttpsPort = 47843;
     public const int DefaultAudioSampleRate = 48000;
@@ -23,8 +23,16 @@ public sealed class RiftDeskOptions
     public string DataDirectory { get; set; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RiftDesk");
 
-    /// <summary>Capture rate; clamped to 2–30.</summary>
-    public int Fps { get; set; } = 12;
+    /// <summary>Capture rate bounds (target frames per second).</summary>
+    public const int MinFps = 2;
+    public const int MaxFps = 60;
+    public const int DefaultFps = 60;
+
+    /// <summary>
+    /// Capture-rate target in frames per second, clamped to <see cref="MinFps"/>–<see cref="MaxFps"/> (default 60).
+    /// The actual rate is limited by capture/JPEG-encode speed (GDI, no hardware encoding) and by client acks/network.
+    /// </summary>
+    public int Fps { get; set; } = DefaultFps;
 
     /// <summary>JPEG quality; clamped to 20–95.</summary>
     public int JpegQuality { get; set; } = 60;
@@ -89,7 +97,7 @@ public sealed class RiftDeskOptions
     public RiftDeskOptions Normalize()
     {
         if (Port is < 0 or > 65535) throw new ArgumentException("Port must be between 0 and 65535.", nameof(Port));
-        if (Fps is < 2 or > 30) throw new ArgumentException("Fps must be between 2 and 30.", nameof(Fps));
+        if (Fps is < MinFps or > MaxFps) throw new ArgumentException($"Fps must be between {MinFps} and {MaxFps}.", nameof(Fps));
         if (JpegQuality is < 20 or > 95) throw new ArgumentException("JpegQuality must be between 20 and 95.", nameof(JpegQuality));
         if (AckTimeout <= TimeSpan.Zero) throw new ArgumentException("AckTimeout must be positive.", nameof(AckTimeout));
         if (HeartbeatTimeout <= TimeSpan.Zero) throw new ArgumentException("HeartbeatTimeout must be positive.", nameof(HeartbeatTimeout));

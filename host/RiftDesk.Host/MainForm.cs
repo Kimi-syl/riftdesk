@@ -205,7 +205,7 @@ internal sealed class MainForm : Form
         _toggleAudio.CheckedChanged += (_, _) => OnAudioToggleChanged();
         Controls.Add(_toggleAudio);
 
-        _numFps = AddNumeric(2, 30, _baseOptions.Fps, RectFps);
+        _numFps = AddNumeric(RiftDeskOptions.MinFps, RiftDeskOptions.MaxFps, _baseOptions.Fps, RectFps);
         _numQuality = AddNumeric(20, 95, _baseOptions.JpegQuality, RectQuality);
 
         _qr = new QrView();

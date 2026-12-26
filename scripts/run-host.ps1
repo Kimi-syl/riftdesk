@@ -41,7 +41,7 @@
     State/log directory. Default <repo>/.riftdesk-data.
 
 .PARAMETER Fps / Quality / Display
-    Stream settings passed through to the host (defaults 12 / 60 / 0).
+    Stream settings passed through to the host (defaults 60 / 60 / 0).
 
 .PARAMETER NoInput
     Start with remote keyboard & mouse input disabled.
@@ -82,7 +82,7 @@ param(
     [string]$Pin,
     [string]$WebRoot,
     [string]$DataDir,
-    [int]$Fps = 12,
+    [int]$Fps = 60,
     [int]$Quality = 60,
     [int]$Display = 0,
     [switch]$NoInput,
@@ -109,7 +109,7 @@ function Fail([string]$Message) {
 }
 
 if ($Port -lt 0 -or $Port -gt 65535) { Fail "Invalid -Port '$Port' (expected 0-65535)." }
-if ($Fps -lt 2 -or $Fps -gt 30)       { Fail "Invalid -Fps '$Fps' (host accepts 2-30)." }
+if ($Fps -lt 2 -or $Fps -gt 60)       { Fail "Invalid -Fps '$Fps' (host accepts 2-60)." }
 if ($Quality -lt 20 -or $Quality -gt 95) { Fail "Invalid -Quality '$Quality' (host accepts 20-95)." }
 
 if ([string]::IsNullOrWhiteSpace($DataDir)) {

@@ -12,7 +12,7 @@ internal sealed class HostArgs
     public string? Pin { get; private set; }
     public string? WebRoot { get; private set; }
     public string? DataDir { get; private set; }
-    public int Fps { get; private set; } = 12;
+    public int Fps { get; private set; } = RiftDeskOptions.DefaultFps;
     public int Quality { get; private set; } = 60;
     public int Display { get; private set; }
     public bool NoInput { get; private set; }
@@ -32,7 +32,7 @@ internal sealed class HostArgs
 
     public string HelpText =>
         """
-        RiftDesk.Host 0.2.3 — Windows host for RiftDesk (remote play for your PC)
+        RiftDesk.Host 0.2.4 — Windows host for RiftDesk (remote play for your PC)
 
         Usage: RiftDesk.Host.exe [options]
           (no --headless)         start the dark control panel (WinForms UI)
@@ -42,7 +42,7 @@ internal sealed class HostArgs
           --pin <6 digits>        fixed dev/QA PIN (never rotates or expires); omit for a rotating PIN
           --webroot <dir>         directory containing index.html + assets
           --data-dir <dir>        state/log directory; default %LOCALAPPDATA%\RiftDesk
-          --fps <2-30>            capture rate, default 12
+          --fps <2-60>            capture rate target, default 60 (actual fps depends on GDI capture/JPEG encode speed)
           --quality <20-95>       JPEG quality, default 60
           --display <index>       display index to capture, default 0
           --no-input              start with remote keyboard/mouse disabled
@@ -129,8 +129,8 @@ internal sealed class HostArgs
                 case "--data-dir": a.DataDir = TakeValue(); break;
                 case "--fps":
                     if (!int.TryParse(TakeValue(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var fps))
-                        return Fail(a, "--fps needs an integer (clamped to 2-30)");
-                    a.Fps = Math.Clamp(fps, 2, 30);
+                        return Fail(a, "--fps needs an integer (clamped to 2-60)");
+                    a.Fps = Math.Clamp(fps, RiftDeskOptions.MinFps, RiftDeskOptions.MaxFps);
                     break;
                 case "--quality":
                     if (!int.TryParse(TakeValue(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var quality))

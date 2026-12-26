@@ -82,7 +82,9 @@ public class StreamStatusTests
             var token = Pair(server);
             using var ws = new ClientWebSocket();
             await ws.ConnectAsync(MainUri(server, token), CancellationToken.None);
-            await ReceiveTextAsync(ws, "\"type\":\"welcome\"");
+            var welcomeText = await ReceiveTextAsync(ws, "\"type\":\"welcome\"");
+            using (var welcome = JsonDocument.Parse(welcomeText))
+                Assert.Equal(60, welcome.RootElement.GetProperty("stream").GetProperty("fps").GetInt32());
             var status = await ReceiveTextAsync(ws, "\"type\":\"stream\"");
             using var doc = JsonDocument.Parse(status);
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
@@ -107,7 +109,6 @@ public class StreamStatusTests
             DataDirectory = dataDir,
             FixedPin = "246810",
             TailscaleEnabled = false,
-            Fps = 30,
         };
         return await RiftDeskServer.StartAsync(
             options,

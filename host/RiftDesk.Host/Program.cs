@@ -7,6 +7,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // Before any screen DC / display enumeration: both UI and headless capture must use physical pixels.
+        DpiAwareness.EnablePerMonitorV2();
+
         var parsed = HostArgs.Parse(args);
 
         if (parsed.Headless || parsed.ShowHelp || parsed.Error != null)
@@ -14,7 +17,6 @@ internal static class Program
             return HeadlessRunner.RunAsync(parsed).GetAwaiter().GetResult();
         }
 
-        DpiAwareness.EnablePerMonitorV2();
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);

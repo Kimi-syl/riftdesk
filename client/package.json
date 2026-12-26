@@ -1,7 +1,7 @@
 {
   "name": "riftdesk-client",
   "private": true,
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "RiftDesk web client / PWA — remote play for your PC",
   "type": "module",
   "scripts": {

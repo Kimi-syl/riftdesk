@@ -4,7 +4,7 @@
 
 Your PC runs a small Windows host. Your phone, tablet, or another PC opens the web client in a browser (or the Capacitor native shell) on the same network, pairs with the 6-digit PIN shown on the host screen, and gets the live screen plus a glassy on-screen keypad. Every overlay button injects **ordinary PC keyboard scan codes and mouse events** through Win32 `SendInput` - no virtual Xbox controller, no ViGEm, no driver install. Games see a real keyboard and mouse, including FPS mouse-look from the Look pad or pointer-lock mode.
 
-> **Status: 0.2.3.** LAN-first and local-only. No cloud relay, no accounts, no telemetry.
+> **Status: 0.2.4.** LAN-first and local-only. No cloud relay, no accounts, no telemetry.
 
 ---
 
@@ -29,13 +29,13 @@ Your PC runs a small Windows host. Your phone, tablet, or another PC opens the w
 
 ## Feature checklist
 
-Status at 0.2.3. See [Limitations](#limitations--known-issues) for the honest gaps.
+Status at 0.2.4. See [Limitations](#limitations--known-issues) for the honest gaps.
 
 | Area | Feature | Status |
 | --- | --- | --- |
 | Host | WinForms host UI: PIN with countdown, New PIN, primary LAN URL, QR code, connected clients, input toggle, disconnect all, open web client | [x] |
 | Host | Headless mode for QA/automation (`--headless`, `--ready-file`, fixed `--pin`) | [x] |
-| Host | Live screen streaming: GDI capture -> JPEG frames over WebSocket, flow-controlled with acks (12 fps / quality 60 defaults) | [x] |
+| Host | Live screen streaming: GDI capture -> JPEG frames over WebSocket, flow-controlled with acks (60 fps target / quality 60 defaults; actual fps limited by capture/JPEG encode speed) | [x] |
 | Host | System audio streaming: WASAPI loopback of the default playback device -> stereo 16-bit PCM over `/ws/audio` (20 ms chunks, ~60 ms client jitter buffer); host toggle, `--no-audio`, lazy capture only while a paired client listens | [x] |
 | Host | Clipboard text exchange (on-demand): `clipboardGet` / `clipboardSet` over `/ws`, plain text only, 8,192-char cap, no background monitoring, `--no-clipboard` to disable | [x] |
 | Host | Real keyboard input: W3C key codes -> scan codes via `SendInput`, multi-source refcount, combos, multi-touch holds | [x] |
@@ -62,7 +62,7 @@ Status at 0.2.3. See [Limitations](#limitations--known-issues) for the honest ga
 | Mobile shells | Capacitor 9 Android + iOS projects (`com.riftdesk.app`, webDir `../client/dist`), cleartext/ATS for LAN HTTP, dark background, both orientations | [x] signed Android APK + unsigned iOS IPA built in GitHub Actions; installing on iPhone requires Apple signing |
 | Tooling | `scripts/build.ps1` one-command release build (client + tests + self-contained single-file host + zip) | [x] |
 | Tooling | `scripts/run-host.ps1`, `scripts/dev.ps1` | [x] |
-| Not in 0.2.3 | File transfer, automatic/background clipboard sync, microphone upload, gamepad emulation, cloud relay, view-only role, auto-update | [ ] |
+| Not in 0.2.4 | File transfer, automatic/background clipboard sync, microphone upload, gamepad emulation, cloud relay, view-only role, auto-update | [ ] |
 
 ---
 
@@ -298,7 +298,7 @@ npm --prefix client run dev          # Vite only (host must be on port 47800)
 | `--pin <6 digits>` | Fixed dev/QA PIN (never rotates). Omit for a secure rotating PIN. |
 | `--webroot <dir>` | Folder containing the built client (`index.html`). |
 | `--data-dir <dir>` | State/log directory, default `%LOCALAPPDATA%\RiftDesk`. |
-| `--fps <int>` / `--quality <int>` | Stream settings (fps 2-30, JPEG quality 20-95; defaults 12 / 60). |
+| `--fps <int>` / `--quality <int>` | Stream settings (fps target 2-60, JPEG quality 20-95; defaults 60 / 60). The actual rate is capped by GDI capture + JPEG encode speed (no hardware encoding) and by client acks/network. |
 | `--display <index>` | Captured display index (default primary). |
 | `--no-input` | Start with remote keyboard & mouse disabled. |
 | `--audio` / `--no-audio` | Share PC system audio (WASAPI loopback) with paired clients. Default on; `--no-audio` disables capture in UI and headless modes. |
@@ -418,7 +418,7 @@ Native builds require the Android SDK (Android Studio) or macOS + Xcode. GitHub 
 
 There is no separate Windows client app: on the PC, the client is the same PWA/web client served by the host (open its LAN URL or `http://127.0.0.1:47800`, or click **Open web client** in the host window).
 
-- **Optional native spike:** an experimental NSH + GPUI TSX shell lives in `native/`; see [docs/NATIVE.md](docs/NATIVE.md). It is not part of the 0.2.3 deliverable and is not required to build or run RiftDesk.
+- **Optional native spike:** an experimental NSH + GPUI TSX shell lives in `native/`; see [docs/NATIVE.md](docs/NATIVE.md). It is not part of the 0.2.4 deliverable and is not required to build or run RiftDesk.
 
 ---
 
@@ -434,7 +434,7 @@ There is no separate Windows client app: on the PC, the client is the same PWA/w
 
 ## Limitations & known issues
 
-Honest list for 0.2.3:
+Honest list for 0.2.4:
 
 - **Touch maps to mouse + keyboard.** The phone's touchscreen drives the PC pointer in Direct-touch or Touchpad mode (plus the on-screen key/mouse pads); Windows-native touch/pen/multi-touch gestures (pinch-zoom, two-finger pan in apps, pen pressure) are not injected. Overlay buttons support true multi-touch holds.
 - **No audio, file transfer, automatic clipboard sync, or microphone upload.** Video, system audio (PC -> device, receive-only), input, and on-demand plain-text clipboard exchange are supported. In the session, open **Settings -> Clipboard** to copy the PC clipboard to this device or send text to the PC clipboard (max 8,192 characters, plain text only, never monitored in the background). Start the host with `--no-clipboard` to turn it off.
@@ -449,7 +449,7 @@ Honest list for 0.2.3:
 - **Tokens are bearer credentials.** Anyone with a device that holds a token has full control while remote input is enabled. There is no view-only role yet. Revoke individual devices or all devices from the host's **Paired devices** dialog (revoking disconnects that device immediately); on the client, **Forget this device** removes the local token.
 - **PIN guessing is only slowed, not prevented** (per-IP rate limit + 5-minute rotation).
 - **One display at a time** (default primary; `--display` selects another).
-- **Performance depends on the LAN** (JPEG frames over WebSocket; defaults 12 fps / quality 60; adjust `--fps`/`--quality`). No hardware encoding.
+- **Performance depends on the LAN and the host CPU** (JPEG frames over WebSocket; default target 60 fps / quality 60; adjust `--fps`/`--quality`). No hardware encoding: GDI capture + JPEG encode often caps real fps below the target on 1440p/4K displays - lower `--quality` first, then `--fps`.
 - **No auto-update, installer, or Windows service.** The release is a portable folder/zip. Closing the host window hides it to the system tray so the host keeps serving; right-click the tray icon to reopen, copy the link, rotate the PIN, manage paired devices, enable **Start with Windows**, or exit. UI mode is single-instance (launching a second copy just points you to the tray).
 - **Host requires Windows** (Win32 `SendInput` + GDI capture). The client is cross-platform.
 - **Screen capture needs an active, unlocked desktop session.** Capture uses GDI `BitBlt` in the logged-in user's session; when the Windows session is locked, signed out, or disconnected (for example an RDP session in `Disc` state), frames stop. The client now tells you when the host reports a capture error and otherwise suggests checking that the PC is unlocked after a few seconds; input/pairing still work. Keep the host PC's console session active and unlocked, and remember an RDP session only sees its own desktop, not the physical console of another signed-in user.
@@ -465,5 +465,5 @@ Honest list for 0.2.3:
 | [docs/SECURITY.md](docs/SECURITY.md) | Threat model, token/PIN handling, operator controls, synthetic-input caveats |
 | [docs/MOBILE.md](docs/MOBILE.md) | Android Studio / Xcode builds, Capacitor sync, LAN cleartext/ATS, signing, troubleshooting |
 | [docs/DEPLOY.md](docs/DEPLOY.md) | LAN deployment, Windows firewall, host TLS (`--tls-cert`), reverse proxy, Tailscale, internet warnings |
-| [docs/NATIVE.md](docs/NATIVE.md) | Optional NSH + GPUI native TSX spike (experimental, not part of the 0.2.3 deliverable) |
+| [docs/NATIVE.md](docs/NATIVE.md) | Optional NSH + GPUI native TSX spike (experimental, not part of the 0.2.4 deliverable) |
 | `qa/REPORT.md` (plus `qa/screenshots/`, `qa/logs/`) | Independent verification report with screenshots and logs (when present) |

@@ -182,6 +182,17 @@ public class ProtocolAndCaptureTests
     }
 
     [Fact]
+    public void Options_default_to_60_fps_and_accept_2_to_60()
+    {
+        Assert.Equal(60, new RiftDeskOptions().Fps);
+        Assert.Equal(60, new RiftDeskOptions().Normalize().Fps);
+        Assert.Equal(60, new RiftDeskOptions { Fps = 60 }.Normalize().Fps);
+        Assert.Equal(2, new RiftDeskOptions { Fps = 2 }.Normalize().Fps);
+        Assert.Throws<ArgumentException>(() => new RiftDeskOptions { Fps = 61 }.Normalize());
+        Assert.Throws<ArgumentException>(() => new RiftDeskOptions { Fps = 1 }.Normalize());
+    }
+
+    [Fact]
     public void Gdi_capture_smoke_produces_a_jpeg_when_a_desktop_is_available()
     {
         GdiScreenSource source;
