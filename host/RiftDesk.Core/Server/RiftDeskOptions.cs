@@ -5,7 +5,7 @@ namespace RiftDesk.Core.Server;
 /// <summary>Configuration for <see cref="RiftDeskServer"/> (protocol §1 and architecture "Core seams").</summary>
 public sealed class RiftDeskOptions
 {
-    public const string ProductVersion = "0.2.2";
+    public const string ProductVersion = "0.2.3";
     public const int DefaultPort = 47800;
     public const int DefaultTailscaleHttpsPort = 47843;
     public const int DefaultAudioSampleRate = 48000;

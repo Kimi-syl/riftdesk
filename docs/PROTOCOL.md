@@ -15,7 +15,7 @@ Public, unauthenticated, safe to call cross-origin.
 ```json
 {
   "service": "riftdesk",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "hostName": "DESKTOP-ABC",
   "pairing": true,
   "pinLength": 6
@@ -37,7 +37,7 @@ Request:
 Success `200`:
 
 ```json
-{ "token": "<43-char base64url>", "hostName": "DESKTOP-ABC", "version": "0.2.2" }
+{ "token": "<43-char base64url>", "hostName": "DESKTOP-ABC", "version": "0.2.3" }
 ```
 
 The token is shown to the client exactly once. The host stores only `SHA-256(token)`.
@@ -68,7 +68,7 @@ Success `200`:
 ```json
 {
   "hostName": "DESKTOP-ABC",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "display": { "width": 1920, "height": 1080 },
   "inputEnabled": true,
   "audio": true,
@@ -107,7 +107,7 @@ Immediately after the upgrade the host sends `welcome`:
 {
   "type": "welcome",
   "hostName": "DESKTOP-ABC",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "display": { "width": 1920, "height": 1080 },
   "stream": { "fps": 12, "quality": 60 },
   "inputEnabled": true,
@@ -313,6 +313,7 @@ The web client is local-first. It never sends layout data to the host. Suggested
 - `riftdesk.layouts.v1` - `{ "activeLayoutId": "...", "layouts": [ ... ] }`.
 - `riftdesk.overlay.enabled`, `riftdesk.sensitivity`, `riftdesk.recentHosts`.
 - `riftdesk.audio.enabled` (default `true`), `riftdesk.audio.volume` (`0..1`, default `0.8`), `riftdesk.keepAwake` (default `true`).
+- `riftdesk.touchMode` - `direct` (default; touch = absolute move + press at the touched point) or `touchpad` (relative cursor drag via `moveRel`, tap = left click, hold = left button, two fingers = wheel).
 
 Layout JSON is versioned and validated on import. Coordinates are percentages of the overlay viewport (0-100).
 

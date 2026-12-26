@@ -7,6 +7,7 @@ import {
   OVERLAY_ENABLED_KEY,
   PrefsStore,
   SENSITIVITY_KEY,
+  TOUCH_MODE_KEY,
   clampSensitivity,
   loadPrefs,
 } from './prefs';
@@ -29,6 +30,7 @@ describe('prefs', () => {
       soundOn: true,
       volume: 0.8,
       keepAwake: true,
+      touchMode: 'direct',
     });
   });
 
@@ -37,6 +39,7 @@ describe('prefs', () => {
       [SENSITIVITY_KEY]: '2.5',
       [OVERLAY_ENABLED_KEY]: 'false',
       [CANVAS_TAP_CLICK_KEY]: '0',
+      [TOUCH_MODE_KEY]: 'touchpad',
     });
     expect(loadPrefs(storage)).toEqual({
       sensitivity: 2.5,
@@ -45,8 +48,10 @@ describe('prefs', () => {
       soundOn: true,
       volume: 0.8,
       keepAwake: true,
+      touchMode: 'touchpad',
     });
     expect(loadPrefs(createMemoryStore({ [SENSITIVITY_KEY]: 'abc' })).sensitivity).toBe(1);
+    expect(loadPrefs(createMemoryStore({ [TOUCH_MODE_KEY]: 'bogus' })).touchMode).toBe('direct');
   });
 
   it('persists updates and notifies subscribers', () => {
@@ -71,10 +76,17 @@ describe('prefs', () => {
     store.setSoundOn(false);
     store.setVolume(1.5);
     store.setKeepAwake(false);
+    store.setTouchMode('touchpad');
     expect(storage.getItem('riftdesk.audio.enabled')).toBe('false');
     expect(storage.getItem('riftdesk.audio.volume')).toBe('1');
     expect(storage.getItem('riftdesk.keepAwake')).toBe('false');
-    expect(calls).toBe(6);
+    expect(storage.getItem(TOUCH_MODE_KEY)).toBe('touchpad');
+    expect(calls).toBe(7);
+
+    store.setTouchMode('touchpad'); // no-op
+    store.setTouchMode('bogus' as never); // normalized to direct
+    expect(store.getSnapshot().touchMode).toBe('direct');
+    expect(calls).toBe(8);
 
     // out-of-range values are clamped before persisting
     store.setSensitivity(100);

@@ -255,6 +255,37 @@ export function SettingsModal({
               testId="settings-tap-toggle"
             />
           </div>
+
+          <div className="set-section-head" style={{ marginTop: 14 }}>
+            <h4 className="set-section-title">
+              <Hand size={15} /> Screen touch mode
+            </h4>
+          </div>
+          <p className="set-hint">
+            <strong>Direct touch</strong>: tap or drag exactly where you touch on the remote screen.{' '}
+            <strong>Touchpad</strong>: drag to move the PC cursor like a laptop trackpad, tap to click, touch and hold
+            to drag, two fingers to scroll. The toolbar button also switches quickly on touch devices.
+          </p>
+          <div className="segmented" role="group" aria-label="Screen touch mode">
+            <button
+              type="button"
+              className={`segmented-btn ${prefs.touchMode === 'direct' ? 'is-active' : ''}`}
+              aria-pressed={prefs.touchMode === 'direct'}
+              onClick={() => store.setTouchMode('direct')}
+              data-testid="touch-mode-direct"
+            >
+              Direct touch
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${prefs.touchMode === 'touchpad' ? 'is-active' : ''}`}
+              aria-pressed={prefs.touchMode === 'touchpad'}
+              onClick={() => store.setTouchMode('touchpad')}
+              data-testid="touch-mode-touchpad"
+            >
+              Touchpad
+            </button>
+          </div>
         </section>
 
         {/* ------------------------------- sound ------------------------------ */}

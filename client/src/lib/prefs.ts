@@ -13,6 +13,10 @@ export const CANVAS_TAP_CLICK_KEY = 'riftdesk.canvas.tapClick';
 export const SOUND_ENABLED_KEY = 'riftdesk.audio.enabled';
 export const SOUND_VOLUME_KEY = 'riftdesk.audio.volume';
 export const KEEP_AWAKE_KEY = 'riftdesk.keepAwake';
+export const TOUCH_MODE_KEY = 'riftdesk.touchMode';
+
+/** How touches on the remote screen are mapped: where you touch, or a relative trackpad. */
+export type TouchMode = 'direct' | 'touchpad';
 
 export const MIN_SENSITIVITY = 0.2;
 export const MAX_SENSITIVITY = 5;
@@ -26,6 +30,7 @@ export interface Prefs {
   soundOn: boolean;
   volume: number;
   keepAwake: boolean;
+  touchMode: TouchMode;
 }
 
 export function clampSensitivity(value: number): number {
@@ -46,7 +51,12 @@ export function defaultPrefs(): Prefs {
     soundOn: true,
     volume: DEFAULT_VOLUME,
     keepAwake: true,
+    touchMode: 'direct',
   };
+}
+
+function readTouchMode(value: string | null): TouchMode {
+  return value === 'touchpad' ? 'touchpad' : 'direct';
 }
 
 export function loadPrefs(storage: KeyValueStore): Prefs {
@@ -57,6 +67,7 @@ export function loadPrefs(storage: KeyValueStore): Prefs {
     soundOn: readBool(storage, SOUND_ENABLED_KEY, true),
     volume: clampVolume(readNumber(storage, SOUND_VOLUME_KEY, DEFAULT_VOLUME)),
     keepAwake: readBool(storage, KEEP_AWAKE_KEY, true),
+    touchMode: readTouchMode(storage.getItem(TOUCH_MODE_KEY)),
   };
 }
 
@@ -126,6 +137,13 @@ export class PrefsStore {
     if (enabled === this.prefs.keepAwake) return;
     this.write(KEEP_AWAKE_KEY, enabled ? 'true' : 'false');
     this.commit({ ...this.prefs, keepAwake: enabled });
+  }
+
+  setTouchMode(mode: TouchMode): void {
+    const next: TouchMode = mode === 'touchpad' ? 'touchpad' : 'direct';
+    if (next === this.prefs.touchMode) return;
+    this.write(TOUCH_MODE_KEY, next);
+    this.commit({ ...this.prefs, touchMode: next });
   }
 }
 

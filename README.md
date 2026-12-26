@@ -4,7 +4,7 @@
 
 Your PC runs a small Windows host. Your phone, tablet, or another PC opens the web client in a browser (or the Capacitor native shell) on the same network, pairs with the 6-digit PIN shown on the host screen, and gets the live screen plus a glassy on-screen keypad. Every overlay button injects **ordinary PC keyboard scan codes and mouse events** through Win32 `SendInput` - no virtual Xbox controller, no ViGEm, no driver install. Games see a real keyboard and mouse, including FPS mouse-look from the Look pad or pointer-lock mode.
 
-> **Status: 0.2.2.** LAN-first and local-only. No cloud relay, no accounts, no telemetry.
+> **Status: 0.2.3.** LAN-first and local-only. No cloud relay, no accounts, no telemetry.
 
 ---
 
@@ -29,7 +29,7 @@ Your PC runs a small Windows host. Your phone, tablet, or another PC opens the w
 
 ## Feature checklist
 
-Status at 0.2.2. See [Limitations](#limitations--known-issues) for the honest gaps.
+Status at 0.2.3. See [Limitations](#limitations--known-issues) for the honest gaps.
 
 | Area | Feature | Status |
 | --- | --- | --- |
@@ -50,7 +50,8 @@ Status at 0.2.2. See [Limitations](#limitations--known-issues) for the honest ga
 | Web client | Session stage: live canvas, latency (ping RTT), connection-lost overlay with Reconnect | [x] |
 | Web client | Keyboard capture (physical `KeyboardEvent.code`, held-key tracking, release on blur/hidden/disconnect) | [x] |
 | Web client | Touch/keyboard overlay: key buttons, multi-key combo buttons, mouse buttons, Look pad - multi-touch, percentage-positioned | [x] |
-| Web client | Absolute pointer on the remote canvas (mouse hover + touch = move/left click) | [x] |
+| Web client | Remote screen touch & pointer: **Direct touch** (camera/absolute: cursor moves to the touched point, then click/drag - never clicks at the old cursor) or **Touchpad** (drag = relative cursor move, tap = click, touch-and-hold = drag, two fingers = scroll), switchable from the toolbar and Settings; mouse hover/drag unchanged | [x] |
+| Web client | Touch overlay buttons with true multi-touch (key combos, mouse buttons, Look pad) | [x] |
 | Web client | Mouse look via pointer lock (desktop browsers); Look pad fallback on iOS where pointer lock is unavailable | [x] |
 | Web client | Layout editor: drag/resize, add/delete/duplicate layouts and items, record key combos, opacity, export/import JSON | [x] |
 | Web client | Settings: sensitivity (0.2-5.0), overlay opacity, tap-canvas behaviour, PC sound on/off + volume, keep-screen-awake, **Release all keys** panic button | [x] |
@@ -61,7 +62,7 @@ Status at 0.2.2. See [Limitations](#limitations--known-issues) for the honest ga
 | Mobile shells | Capacitor 9 Android + iOS projects (`com.riftdesk.app`, webDir `../client/dist`), cleartext/ATS for LAN HTTP, dark background, both orientations | [x] signed Android APK + unsigned iOS IPA built in GitHub Actions; installing on iPhone requires Apple signing |
 | Tooling | `scripts/build.ps1` one-command release build (client + tests + self-contained single-file host + zip) | [x] |
 | Tooling | `scripts/run-host.ps1`, `scripts/dev.ps1` | [x] |
-| Not in 0.2.2 | File transfer, automatic/background clipboard sync, microphone upload, gamepad emulation, cloud relay, view-only role, auto-update | [ ] |
+| Not in 0.2.3 | File transfer, automatic/background clipboard sync, microphone upload, gamepad emulation, cloud relay, view-only role, auto-update | [ ] |
 
 ---
 
@@ -168,13 +169,14 @@ From left to right: brand + connection dot, host name, latency (ping RTT, update
 
 | Control | What it does |
 | --- | --- |
+| **Touch mode** (touch devices) | Switches the remote screen between **Direct** touch (tap/drag exactly where you touch) and **Touchpad** (relative cursor: drag to move, tap to click, hold to drag, two fingers to scroll). The same switch is in **Settings -> Input -> Screen touch mode**; the choice is remembered per device. |
 | **Sound** | Streams PC system audio to this device (on by default). Browsers need one tap to allow playback: tap the button or anywhere on the screen when it says "Tap to hear PC sound". Click again to mute. Hidden/disabled when the host is not sharing audio. |
 | **Keyboard capture** | Forwards your physical keyboard (`e.code`) to the PC while on. Keys are released on toggle-off, window blur, tab hidden, page hide, disconnect, or when the host pauses input. Ignored while typing in input fields. |
 | **Mouse look** | Desktop browsers: click the remote screen to lock the pointer; mouse movement becomes relative mouse motion (`moveRel`) - real FPS mouse-look. **Esc** or toggling off exits pointer lock. Hidden/disabled on iOS, where pointer lock is unavailable - use the **Look pad** instead. |
 | **Overlay** | Shows/hides the touch overlay (on by default, persisted). |
 | **Edit layout** | Opens the layout editor. While editing, overlay buttons do not send input and keyboard capture is paused. |
 | **Fullscreen** | Requests browser fullscreen where supported (hidden when unsupported and in the native Android/iOS apps, which are already full-screen; DOM fullscreen in the native shells is disabled). |
-| **Settings** | Sensitivity slider (0.2-5.0, default 1.0), overlay opacity, "tap canvas = left click" toggle, PC sound toggle + volume slider, keep-screen-awake toggle, and the **Release all keys** panic button. |
+| **Settings** | Sensitivity slider (0.2-5.0, default 1.0), overlay opacity, "tap canvas = left click" toggle, **Screen touch mode** (Direct touch / Touchpad), PC sound toggle + volume slider, keep-screen-awake toggle, Clipboard, and the **Release all keys** panic button. |
 | **Disconnect** | Closes the session deliberately. |
 
 On narrow screens the toolbar collapses to icon buttons with tooltips/aria-labels.
@@ -189,7 +191,10 @@ The overlay is a transparent, percentage-positioned layer above the remote scree
 - Buttons are glassy keycaps with a bright lime pressed state, sized for thumbs (>=44 px).
 - Built-in layouts: **FPS Twin-Thumb** (default) and **WASD Essentials**, plus your own.
 
-**Absolute pointer:** with Mouse look off, interacting with the remote screen itself (not the overlay) moves the PC cursor: mouse hover = absolute move, click = left button; touch = move + left down/up. A reticle dot marks the last touch position.
+**Remote screen pointer (mouse & touch):** with Mouse look off, interacting with the remote screen itself (not the overlay) controls the PC pointer. Mouse hover = absolute move, click = left button. Touch has two modes, switched from the toolbar button (touch devices) or **Settings -> Input -> Screen touch mode** and remembered per device:
+
+- **Direct touch (default):** the cursor jumps to the point you touch and clicks there (move is sent before the press, so taps land where you touch instead of at the old cursor position). Drag to drag, lift to release.
+- **Touchpad:** works like a laptop trackpad. Drag one finger to move the PC cursor relatively (scaled so crossing the canvas crosses the same fraction of the PC screen; fractional deltas are accumulated so slow drags aren't lost). Tap to left-click where the cursor already is. Touch and hold (~0.4 s) to hold the left button, then drag and release. Drag two fingers up/down to scroll with the mouse wheel.
 
 **Mouse look (pointer lock):** toggle on, click the screen, and the pointer locks; movement becomes relative mouse motion, mouse buttons and wheel are forwarded. Overlay buttons are not clickable while locked. The host applies the raw deltas; sensitivity is applied on the client.
 
@@ -413,7 +418,7 @@ Native builds require the Android SDK (Android Studio) or macOS + Xcode. GitHub 
 
 There is no separate Windows client app: on the PC, the client is the same PWA/web client served by the host (open its LAN URL or `http://127.0.0.1:47800`, or click **Open web client** in the host window).
 
-- **Optional native spike:** an experimental NSH + GPUI TSX shell lives in `native/`; see [docs/NATIVE.md](docs/NATIVE.md). It is not part of the 0.2.2 deliverable and is not required to build or run RiftDesk.
+- **Optional native spike:** an experimental NSH + GPUI TSX shell lives in `native/`; see [docs/NATIVE.md](docs/NATIVE.md). It is not part of the 0.2.3 deliverable and is not required to build or run RiftDesk.
 
 ---
 
@@ -429,9 +434,10 @@ There is no separate Windows client app: on the PC, the client is the same PWA/w
 
 ## Limitations & known issues
 
-Honest list for 0.2.2:
+Honest list for 0.2.3:
 
-- **No file transfer, automatic clipboard sync, or microphone upload.** Video, system audio (PC -> device, receive-only), input, and on-demand plain-text clipboard exchange are supported. In the session, open **Settings -> Clipboard** to copy the PC clipboard to this device or send text to the PC clipboard (max 8,192 characters, plain text only, never monitored in the background). Start the host with `--no-clipboard` to turn it off.
+- **Touch maps to mouse + keyboard.** The phone's touchscreen drives the PC pointer in Direct-touch or Touchpad mode (plus the on-screen key/mouse pads); Windows-native touch/pen/multi-touch gestures (pinch-zoom, two-finger pan in apps, pen pressure) are not injected. Overlay buttons support true multi-touch holds.
+- **No audio, file transfer, automatic clipboard sync, or microphone upload.** Video, system audio (PC -> device, receive-only), input, and on-demand plain-text clipboard exchange are supported. In the session, open **Settings -> Clipboard** to copy the PC clipboard to this device or send text to the PC clipboard (max 8,192 characters, plain text only, never monitored in the background). Start the host with `--no-clipboard` to turn it off.
 - **System audio needs an active Windows playback device.** The host captures the default playback device with WASAPI loopback (Requires Windows 10+; audio from apps using exclusive-mode WASAPI may be silent). If no device is available, the client shows a clear "unavailable" message and everything else keeps working. Audio starts only while the host toggle is on and at least one paired client is listening (`--no-audio` disables it entirely); browsers require one tap before audio can play.
 - **Anti-cheat / raw-input games may ignore or block synthetic input.** RiftDesk injects ordinary `SendInput` scan-code key and mouse events - no driver, no gamepad emulation, no anti-cheat bypass. Games that use exclusive raw input or kernel-level anti-cheat may not respond, and some may consider remote input a violation of their terms. Use it where remote play is permitted.
 - **No virtual gamepad.** Games that only support controllers are not supported; keyboard+mouse games only.
@@ -459,5 +465,5 @@ Honest list for 0.2.2:
 | [docs/SECURITY.md](docs/SECURITY.md) | Threat model, token/PIN handling, operator controls, synthetic-input caveats |
 | [docs/MOBILE.md](docs/MOBILE.md) | Android Studio / Xcode builds, Capacitor sync, LAN cleartext/ATS, signing, troubleshooting |
 | [docs/DEPLOY.md](docs/DEPLOY.md) | LAN deployment, Windows firewall, host TLS (`--tls-cert`), reverse proxy, Tailscale, internet warnings |
-| [docs/NATIVE.md](docs/NATIVE.md) | Optional NSH + GPUI native TSX spike (experimental, not part of the 0.2.2 deliverable) |
+| [docs/NATIVE.md](docs/NATIVE.md) | Optional NSH + GPUI native TSX spike (experimental, not part of the 0.2.3 deliverable) |
 | `qa/REPORT.md` (plus `qa/screenshots/`, `qa/logs/`) | Independent verification report with screenshots and logs (when present) |

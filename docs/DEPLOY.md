@@ -70,7 +70,7 @@ Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127
 
 ```powershell
 Invoke-RestMethod http://localhost:47800/api/hello
-# -> service=riftdesk, version=0.2.2, hostName=..., pairing=True, pinLength=6
+# -> service=riftdesk, version=0.2.3, hostName=..., pairing=True, pinLength=6
 ```
 
 ---
@@ -361,7 +361,7 @@ Operational tips:
 
 ## LAN vs internet: the warning
 
-RiftDesk 0.2.2 is designed for a **trusted local network** or a **private overlay network (Tailscale/WireGuard)**.
+RiftDesk 0.2.3 is designed for a **trusted local network** or a **private overlay network (Tailscale/WireGuard)**.
 
 - **Do not** create a router port-forward for 47800.
 - **Do not** use `tailscale funnel` or any public tunnel to expose the host unless you add your own authentication layer in front and understand the risk.

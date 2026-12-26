@@ -18,12 +18,14 @@ import {
   CircleAlert,
   Crosshair,
   Gauge,
+  Hand,
   Keyboard,
   LayoutGrid,
   Loader2,
   LogOut,
   Maximize,
   Minimize,
+  MousePointerClick,
   PencilRuler,
   RefreshCw,
   Settings,
@@ -57,6 +59,7 @@ import { InputStateManager } from '../lib/inputState';
 import { KeyboardCapture } from '../lib/keyboard';
 import { isTypingTarget } from '../lib/keys';
 import { LookAccumulator } from '../lib/look';
+import { TouchpadGesture } from '../lib/touch';
 import {
   clamp,
   clampWheelDelta,
@@ -227,6 +230,8 @@ export function Session({ target, onDisconnect }: SessionProps) {
     keyboardRef.current = new KeyboardCapture(managerRef.current);
   }
   const lookAccRef = useRef(new LookAccumulator());
+  const touchpadAccRef = useRef(new LookAccumulator());
+  const touchpadRef = useRef<TouchpadGesture | null>(null);
 
   const pendingFrameRef = useRef<{ frame: ParsedFrame; buffer: ArrayBuffer } | null>(null);
   const decodingRef = useRef(false);
@@ -352,15 +357,22 @@ export function Session({ target, onDisconnect }: SessionProps) {
     }
   }, []);
 
+  /** Abort any in-progress trackpad gesture (pointer release, reconnect, safety release, mode switch). */
+  const cancelTouchGesture = useCallback(() => {
+    touchpadRef.current?.cancel();
+    touchpadAccRef.current.reset();
+  }, []);
+
   /** Release every locally held input and tell the host the same. */
   const releaseAllSafety = useCallback(() => {
     keyboardRef.current?.releaseAll();
     managerRef.current?.releaseAll({ sendReleaseAll: true });
     lookAccRef.current.reset();
+    cancelTouchGesture();
     canvasDriverRef.current = null;
     bumpReset();
     exitPointerLock();
-  }, [bumpReset, exitPointerLock]);
+  }, [bumpReset, cancelTouchGesture, exitPointerLock]);
 
   /* ------------------------------ frame pump ------------------------------ */
 
@@ -453,6 +465,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
     pendingFrameRef.current = null;
     decodeGenRef.current += 1;
     lookAccRef.current.reset();
+    cancelTouchGesture();
     managerRef.current?.clear();
     keyboardRef.current?.releaseAll();
 
@@ -519,6 +532,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
           keyboardRef.current?.releaseAll();
           managerRef.current?.releaseAll();
           lookAccRef.current.reset();
+          cancelTouchGesture();
           canvasDriverRef.current = null;
           bumpReset();
           exitPointerLock();
@@ -679,6 +693,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
         /* ignore */
       }
       lookAccRef.current.reset();
+      cancelTouchGesture();
       pendingFrameRef.current = null;
       decodingRef.current = false;
       decodeGenRef.current += 1;
@@ -723,6 +738,12 @@ export function Session({ target, onDisconnect }: SessionProps) {
     },
     [],
   );
+
+  // Switch touch modes cleanly: never leave a button held or an old gesture half-finished.
+  useEffect(() => {
+    touchpadRef.current?.cancel();
+    touchpadAccRef.current.reset();
+  }, [prefs.touchMode]);
 
   // Autoplay policy: the first tap or key press anywhere unlocks PC audio playback.
   useEffect(() => {
@@ -1000,7 +1021,45 @@ export function Session({ target, onDisconnect }: SessionProps) {
     if (!ok) pushToast('Fullscreen is not available here.', 'warn');
   };
 
-  /* --------------------------- absolute canvas input ----------------------- */
+  /* ------------------------ screen touch & pointer input ------------------ */
+
+  // Trackpad mode gestures: drag = relative cursor move, tap = click, hold = drag, two fingers = scroll.
+  if (touchpadRef.current === null) {
+    touchpadRef.current = new TouchpadGesture({
+      onMoveRelative: (dxCss, dyCss) => {
+        if (!canInputRef.current) return;
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        // CSS pixels -> remote screen pixels, so dragging across the canvas moves across the same
+        // fraction of the PC screen regardless of its resolution.
+        const rx = canvas.width > 0 ? canvas.width / rect.width : 1;
+        const ry = canvas.height > 0 ? canvas.height / rect.height : 1;
+        const delta = touchpadAccRef.current.add(dxCss * rx, dyCss * ry, 1);
+        if (delta.dx !== 0 || delta.dy !== 0) connRef.current?.send(mouseMoveRelMessage(delta.dx, delta.dy));
+      },
+      onWheel: (deltaY) => {
+        if (canInputRef.current) connRef.current?.send(mouseWheelMessage(deltaY));
+      },
+      onButton: (button, down, source) => {
+        if (!canInputRef.current) return;
+        if (down) managerRef.current?.pressButton(button, source);
+        else managerRef.current?.releaseButton(button, source);
+      },
+    });
+  }
+
+  const toggleTouchMode = () => {
+    const next = prefs.touchMode === 'touchpad' ? 'direct' : 'touchpad';
+    prefsStore.setTouchMode(next);
+    pushToast(
+      next === 'touchpad'
+        ? 'Touchpad mode: drag to move the cursor, tap to click, hold to drag, two fingers to scroll.'
+        : 'Direct touch mode: touch the screen exactly where the cursor should go.',
+      'info',
+    );
+  };
 
   const absPoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
     const canvas = canvasRef.current;
@@ -1015,8 +1074,32 @@ export function Session({ target, onDisconnect }: SessionProps) {
 
   const handleCanvasPointerDown = (ev: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!canInputRef.current || pointerLockedRef.current) return;
-    if (!prefsRef.current.canvasTapClick) return;
-    if (canvasDriverRef.current) return; // one driving pointer (first touch / mouse)
+
+    if (ev.pointerType === 'touch') {
+      if (!prefsRef.current.canvasTapClick) return;
+      try {
+        ev.currentTarget.setPointerCapture(ev.pointerId);
+      } catch {
+        /* ignore */
+      }
+      if (prefsRef.current.touchMode === 'touchpad') {
+        touchpadRef.current?.down(ev.pointerId, ev.clientX, ev.clientY);
+        ev.preventDefault();
+        return;
+      }
+      // Direct touch: move the cursor to the touched point BEFORE pressing, so taps click where you touch
+      // (never at the previous cursor position).
+      if (canvasDriverRef.current) return;
+      canvasDriverRef.current = { pointerId: ev.pointerId, pointerType: ev.pointerType, button: 'left' };
+      const pt = absPoint(ev.clientX, ev.clientY);
+      if (pt) connRef.current?.send(mouseMoveMessage(pt.x, pt.y));
+      managerRef.current?.pressButton('left', `ptr:${ev.pointerId}`);
+      ev.preventDefault();
+      return;
+    }
+
+    // Mouse (hover + buttons) and pen: absolute pointer. Move before pressing for the same reason.
+    if (canvasDriverRef.current) return;
     const button: MouseButton = ev.pointerType === 'mouse' ? mapMouseButton(ev.button) : 'left';
     canvasDriverRef.current = { pointerId: ev.pointerId, pointerType: ev.pointerType, button };
     try {
@@ -1024,18 +1107,33 @@ export function Session({ target, onDisconnect }: SessionProps) {
     } catch {
       /* ignore */
     }
-    managerRef.current?.pressButton(button, `ptr:${ev.pointerId}`);
     const pt = absPoint(ev.clientX, ev.clientY);
     if (pt) connRef.current?.send(mouseMoveMessage(pt.x, pt.y));
+    managerRef.current?.pressButton(button, `ptr:${ev.pointerId}`);
     ev.preventDefault();
   };
 
   const handleCanvasPointerMove = (ev: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!canInputRef.current || pointerLockedRef.current) return;
-    if (!prefsRef.current.canvasTapClick) return;
+
+    if (ev.pointerType === 'touch') {
+      if (prefsRef.current.touchMode === 'touchpad') {
+        touchpadRef.current?.move(ev.pointerId, ev.clientX, ev.clientY);
+        ev.preventDefault();
+        return;
+      }
+      if (!prefsRef.current.canvasTapClick) return;
+      const driver = canvasDriverRef.current;
+      if (!driver || driver.pointerId !== ev.pointerId) return;
+      const pt = absPoint(ev.clientX, ev.clientY);
+      if (pt) connRef.current?.send(mouseMoveMessage(pt.x, pt.y));
+      ev.preventDefault();
+      return;
+    }
+
+    // Mouse hover / drag and pen: absolute pointer.
     const driver = canvasDriverRef.current;
     const isDriver = driver !== null && driver.pointerId === ev.pointerId;
-    if (ev.pointerType !== 'mouse' && !isDriver) return;
     const pt = absPoint(ev.clientX, ev.clientY);
     if (pt) connRef.current?.send(mouseMoveMessage(pt.x, pt.y));
     if (isDriver) ev.preventDefault();
@@ -1055,11 +1153,30 @@ export function Session({ target, onDisconnect }: SessionProps) {
 
   const handleCanvasPointerUp = (ev: ReactPointerEvent<HTMLCanvasElement>) => {
     if (pointerLockedRef.current) return;
+    if (ev.pointerType === 'touch' && prefsRef.current.touchMode === 'touchpad') {
+      touchpadRef.current?.up(ev.pointerId, false);
+      return;
+    }
+    endCanvasPointer(ev);
+  };
+
+  const handleCanvasPointerCancel = (ev: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (pointerLockedRef.current) return;
+    if (ev.pointerType === 'touch' && prefsRef.current.touchMode === 'touchpad') {
+      touchpadAccRef.current.reset();
+      touchpadRef.current?.cancel();
+      return;
+    }
     endCanvasPointer(ev);
   };
 
   const handleCanvasLostCapture = (ev: ReactPointerEvent<HTMLCanvasElement>) => {
     if (pointerLockedRef.current) return;
+    if (ev.pointerType === 'touch' && prefsRef.current.touchMode === 'touchpad') {
+      // Also fires after pointerup; `up(cancelled)` is a no-op for a finger that already lifted.
+      touchpadRef.current?.up(ev.pointerId, true);
+      return;
+    }
     endCanvasPointer(ev);
   };
 
@@ -1286,6 +1403,24 @@ export function Session({ target, onDisconnect }: SessionProps) {
             </span>
           )}
 
+          {coarsePointer && (
+            <button
+              type="button"
+              className={`tb-btn ${prefs.touchMode === 'touchpad' ? 'is-on' : ''}`}
+              aria-label={`Touch mode: ${prefs.touchMode === 'touchpad' ? 'Touchpad' : 'Direct touch'} — switch`}
+              title={
+                prefs.touchMode === 'touchpad'
+                  ? 'Touchpad mode: drag to move the PC cursor, tap to click, hold to drag, two fingers to scroll. Tap to switch to Direct touch.'
+                  : 'Direct touch mode: touch exactly where the cursor should go. Tap to switch to Touchpad.'
+              }
+              onClick={toggleTouchMode}
+              data-testid="toggle-touch-mode"
+            >
+              {prefs.touchMode === 'touchpad' ? <MousePointerClick size={17} /> : <Hand size={17} />}
+              <span className="tb-label">{prefs.touchMode === 'touchpad' ? 'Touchpad' : 'Direct'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             className={`tb-btn ${prefs.soundOn && hostAudioEnabled && audioState === 'playing' ? 'is-on' : ''} ${soundBlocked ? 'tb-btn-attention' : ''}`}
@@ -1446,7 +1581,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
           onPointerDown={handleCanvasPointerDown}
           onPointerMove={handleCanvasPointerMove}
           onPointerUp={handleCanvasPointerUp}
-          onPointerCancel={handleCanvasPointerUp}
+          onPointerCancel={handleCanvasPointerCancel}
           onLostPointerCapture={handleCanvasLostCapture}
           onContextMenu={(ev) => ev.preventDefault()}
           onDragStart={(ev) => ev.preventDefault()}
