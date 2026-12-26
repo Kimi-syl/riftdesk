@@ -1,4 +1,4 @@
-# RiftDesk Architecture & Build Contract (0.1.0)
+# RiftDesk Architecture & Build Contract (0.2.0)
 
 This file is the working agreement for the build team. `docs/PROTOCOL.md` is frozen; everything else here is a requirement unless marked "suggested".
 

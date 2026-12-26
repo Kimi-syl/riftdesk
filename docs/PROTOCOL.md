@@ -15,7 +15,7 @@ Public, unauthenticated, safe to call cross-origin.
 ```json
 {
   "service": "riftdesk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "hostName": "DESKTOP-ABC",
   "pairing": true,
   "pinLength": 6
@@ -37,7 +37,7 @@ Request:
 Success `200`:
 
 ```json
-{ "token": "<43-char base64url>", "hostName": "DESKTOP-ABC", "version": "0.1.0" }
+{ "token": "<43-char base64url>", "hostName": "DESKTOP-ABC", "version": "0.2.0" }
 ```
 
 The token is shown to the client exactly once. The host stores only `SHA-256(token)`.
@@ -68,7 +68,7 @@ Success `200`:
 ```json
 {
   "hostName": "DESKTOP-ABC",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "display": { "width": 1920, "height": 1080 },
   "inputEnabled": true,
   "audio": true,
@@ -107,7 +107,7 @@ Immediately after the upgrade the host sends `welcome`:
 {
   "type": "welcome",
   "hostName": "DESKTOP-ABC",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "display": { "width": 1920, "height": 1080 },
   "stream": { "fps": 12, "quality": 60 },
   "inputEnabled": true,
@@ -294,7 +294,7 @@ Server → client replies (the same `/ws` socket; `requestId` is echoed when the
 
 ## 3. Supported key codes
 
-The host maps physical `KeyboardEvent.code` values. The authoritative table lives in `host/RiftDesk.Core/Input/KeyMap.cs`. Required coverage for 0.1.0:
+The host maps physical `KeyboardEvent.code` values. The authoritative table lives in `host/RiftDesk.Core/Input/KeyMap.cs`. Required coverage for the current protocol:
 
 - Letters `KeyA`-`KeyZ`; digits `Digit0`-`Digit9`; `Backquote`, `Minus`, `Equal`, `BracketLeft`, `BracketRight`, `Backslash`, `Semicolon`, `Quote`, `Comma`, `Period`, `Slash`, `IntlBackslash`.
 - `Escape`, `Tab`, `CapsLock`, `Enter`, `Backspace`, `Space`, `Insert`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`.

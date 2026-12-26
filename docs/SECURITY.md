@@ -2,12 +2,12 @@
 
 RiftDesk gives a remote device the same keyboard and mouse a person sitting at the PC would have. Treat pairing tokens like passwords and the host like an unlocked desktop.
 
-## Default posture (0.1.0)
+## Default posture (0.2.0)
 
 - The host binds `0.0.0.0:47800` on the local network and serves the web client over **HTTP/WebSocket**. Traffic is **not encrypted** by default. This is intended for a trusted home LAN and for zero-configuration first use.
 - Pairing requires the 6-digit PIN shown on the host's own screen. The PIN is valid for 5 minutes, rotates after every successful pairing, and is never persisted or logged.
 - Successful pairing returns a 256-bit random bearer token. The host persists only its SHA-256 hash in `%LOCALAPPDATA%\RiftDesk\state.json`. The raw token stays on the client.
-- Possession of a token grants **screen view and full remote keyboard/mouse control** (unless the host operator has switched remote input off). There is no separate view-only role in 0.1.0.
+- Possession of a token grants **screen view and full remote keyboard/mouse control** (unless the host operator has switched remote input off). There is no separate view-only role in 0.2.0.
 - At most 10 tokens are kept; pairing an 11th device evicts the oldest. The host UI can disconnect clients and the operator can regenerate the PIN; a full token revoke UI is planned. To revoke all devices today, disconnect all, close the host, and delete `state.json`.
 - Wrong-PIN attempts are rate limited per IP: 5 failures in 60 seconds locks that IP out for 60 seconds. This slows, but does not eliminate, online guessing of a 6-digit PIN on a LAN. The 5-minute PIN rotation and manual "New PIN" limit exposure.
 - WebSocket URLs carry the token in the query string. ASP.NET request logging is set to Warning so token-bearing URLs are not written to the host log. Avoid sharing logs or browser history. Native clients may send `Authorization: Bearer` instead.
@@ -64,4 +64,4 @@ The host does not support a view-only client or per-client permissions yet. Anyo
 
 ## Reporting
 
-This is a 0.1.0 local-first build. If you find a security issue, report it privately to the project maintainer before public disclosure.
+This is a 0.2.0 local-first build. If you find a security issue, report it privately to the project maintainer before public disclosure.

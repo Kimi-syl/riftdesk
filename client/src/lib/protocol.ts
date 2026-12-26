@@ -3,7 +3,7 @@
  * client→server message builders. Mirrors docs/PROTOCOL.md.
  */
 
-export const PROTOCOL_VERSION = '0.1.0';
+export const PROTOCOL_VERSION = '0.2.0';
 export const DEFAULT_HOST_PORT = 47800;
 
 export const FRAME_HEADER_SIZE = 9;

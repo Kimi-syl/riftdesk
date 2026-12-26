@@ -70,7 +70,7 @@ Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127
 
 ```powershell
 Invoke-RestMethod http://localhost:47800/api/hello
-# -> service=riftdesk, version=0.1.0, hostName=..., pairing=True, pinLength=6
+# -> service=riftdesk, version=0.2.0, hostName=..., pairing=True, pinLength=6
 ```
 
 ---
@@ -138,6 +138,10 @@ WinForms host window (~520x700, dark): brand header, status card with connected 
 | `--quality <int>` | `60` | JPEG quality (clamped 20-95). |
 | `--display <index>` | `0` (primary) | Captured display. |
 | `--no-input` | off | Start with remote keyboard & mouse disabled. |
+| `--audio` / `--no-audio` | audio on | Share PC system audio (WASAPI loopback) over `/ws/audio`; `--no-audio` disables capture. |
+| `--clipboard` / `--no-clipboard` | clipboard on | Allow on-demand plain-text clipboard exchange over `/ws`; `--no-clipboard` disables it. |
+| `--tailscale` / `--no-tailscale` | UI: on when available | Native Tailscale Serve integration (UI auto-detects; headless needs `--tailscale`). |
+| `--tailscale-https-port <port>` | `47843` | Tailnet HTTPS port for Tailscale Serve. |
 | `--tls-cert <pfx>` | off | PFX certificate -> serve HTTPS + WSS. |
 | `--tls-password <pw>` | - | Password for the PFX. |
 | `--ready-file <path>` | - | Headless: write `{"url","pin"}` once listening. |
@@ -147,7 +151,7 @@ The published exe finds its client in `wwwroot\` next to itself when `--webroot`
 
 ### Background / auto-start (optional, manual)
 
-There is no Windows service or tray mode in 0.1.0. If you want the host up without a window, create a **Task Scheduler** task that runs `RiftDesk.Host.exe --headless --port 47800 --webroot C:\RiftDesk\wwwroot --data-dir C:\RiftDesk\data --ready-file C:\RiftDesk\data\ready.json` at logon (in your user session). Note that headless mode has no UI to show or rotate the PIN - set a fixed `--pin` only for a trusted LAN, or read the rotating PIN from the ready file (or the console when no ready file is used). The WinForms UI is the recommended way to run RiftDesk on a PC you actually use.
+There is no Windows service, but the standard WinForms host already works as a background app: closing its window hides it to the **system tray** and the host keeps serving. Right-click the tray icon to **Start with Windows** (HKCU Run value) or exit; `scripts\install.ps1 -StartWithWindows` does the same during install. If you specifically want a host with no window at all, create a **Task Scheduler** task that runs `RiftDesk.Host.exe --headless --port 47800 --webroot C:\RiftDesk\wwwroot --data-dir C:\RiftDesk\data --ready-file C:\RiftDesk\data\ready.json` at logon (in your user session). Note that headless mode has no UI to show or rotate the PIN - set a fixed `--pin` only for a trusted LAN, or read the rotating PIN from the ready file (or the console when no ready file is used). The WinForms UI is the recommended way to run RiftDesk on a PC you actually use.
 
 ---
 
@@ -355,7 +359,7 @@ Operational tips:
 
 ## LAN vs internet: the warning
 
-RiftDesk 0.1.0 is designed for a **trusted local network** or a **private overlay network (Tailscale/WireGuard)**.
+RiftDesk 0.2.0 is designed for a **trusted local network** or a **private overlay network (Tailscale/WireGuard)**.
 
 - **Do not** create a router port-forward for 47800.
 - **Do not** use `tailscale funnel` or any public tunnel to expose the host unless you add your own authentication layer in front and understand the risk.
