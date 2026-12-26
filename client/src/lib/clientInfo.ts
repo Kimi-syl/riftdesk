@@ -63,8 +63,14 @@ export function supportsPointerLock(): boolean {
   return typeof (document.documentElement as HTMLElement).requestPointerLock === 'function' && !isIOS();
 }
 
+/**
+ * DOM fullscreen is for browsers only. Inside the Capacitor native shells the webview is already
+ * edge-to-edge full screen, and a DOM fullscreen request from WKWebView asks UIKit to add fullscreen
+ * child view controllers inside the Capacitor container — which is unnecessary and used to crash.
+ * Native apps therefore hide the fullscreen button and enterFullscreen() is a no-op there.
+ */
 export function supportsFullscreen(): boolean {
-  if (typeof document === 'undefined') return false;
+  if (typeof document === 'undefined' || isNativePlatform()) return false;
   const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
   return typeof el.requestFullscreen === 'function' || typeof el.webkitRequestFullscreen === 'function';
 }
@@ -76,7 +82,7 @@ export function isFullscreen(): boolean {
 }
 
 export async function enterFullscreen(): Promise<boolean> {
-  if (typeof document === 'undefined') return false;
+  if (typeof document === 'undefined' || isNativePlatform()) return false;
   const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void };
   try {
     if (typeof el.requestFullscreen === 'function') await el.requestFullscreen({ navigationUI: 'hide' });

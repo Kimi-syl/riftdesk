@@ -15,7 +15,7 @@ Public, unauthenticated, safe to call cross-origin.
 ```json
 {
   "service": "riftdesk",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "hostName": "DESKTOP-ABC",
   "pairing": true,
   "pinLength": 6
@@ -37,7 +37,7 @@ Request:
 Success `200`:
 
 ```json
-{ "token": "<43-char base64url>", "hostName": "DESKTOP-ABC", "version": "0.2.1" }
+{ "token": "<43-char base64url>", "hostName": "DESKTOP-ABC", "version": "0.2.2" }
 ```
 
 The token is shown to the client exactly once. The host stores only `SHA-256(token)`.
@@ -68,7 +68,7 @@ Success `200`:
 ```json
 {
   "hostName": "DESKTOP-ABC",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "display": { "width": 1920, "height": 1080 },
   "inputEnabled": true,
   "audio": true,
@@ -107,7 +107,7 @@ Immediately after the upgrade the host sends `welcome`:
 {
   "type": "welcome",
   "hostName": "DESKTOP-ABC",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "display": { "width": 1920, "height": 1080 },
   "stream": { "fps": 12, "quality": 60 },
   "inputEnabled": true,
