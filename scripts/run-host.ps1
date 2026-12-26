@@ -46,6 +46,12 @@
 .PARAMETER NoInput
     Start with remote keyboard & mouse input disabled.
 
+.PARAMETER NoAudio
+    Disable system audio sharing (WASAPI loopback).
+
+.PARAMETER NoClipboard
+    Disable on-demand clipboard text exchange with clients.
+
 .PARAMETER Tailscale
     Headless: enable native Tailscale Serve integration (UI mode enables it automatically).
 
@@ -80,6 +86,8 @@ param(
     [int]$Quality = 60,
     [int]$Display = 0,
     [switch]$NoInput,
+    [switch]$NoAudio,
+    [switch]$NoClipboard,
     [switch]$Tailscale,
     [switch]$NoTailscale,
     [string]$TlsCert,
@@ -125,6 +133,8 @@ if ($Headless) { $hostArgs.Add('--headless') }
 $hostArgs.AddRange([string[]]@('--port', "$Port", '--bind', $Bind, '--webroot', $WebRoot, '--data-dir', $DataDir))
 $hostArgs.AddRange([string[]]@('--fps', "$Fps", '--quality', "$Quality", '--display', "$Display"))
 if ($NoInput) { $hostArgs.Add('--no-input') }
+if ($NoAudio) { $hostArgs.Add('--no-audio') }
+if ($NoClipboard) { $hostArgs.Add('--no-clipboard') }
 if ($Tailscale -and $Headless) { $hostArgs.Add('--tailscale') }
 if ($NoTailscale) { $hostArgs.Add('--no-tailscale') }
 if (-not [string]::IsNullOrWhiteSpace($TlsCert)) {
