@@ -19,6 +19,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using RiftDesk.Core.Audio;
 using RiftDesk.Core.Capture;
+using RiftDesk.Core.Clipboard;
 using RiftDesk.Core.Input;
 using RiftDesk.Core.Pairing;
 using RiftDesk.Core.Protocol;
@@ -40,6 +41,8 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private const int WsClosePolicy = 1008;
     private const int AudioChunkMs = 20;
     private const int AudioQueueDepth = 8;
+    /// <summary>Maximum clipboard text length exchanged with clients (characters).</summary>
+    public const int MaxClipboardChars = 8192;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -78,6 +81,8 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private readonly InputArbiter _arbiter;
     private readonly TailscaleIntegration _tailscale;
     private readonly Func<IAudioSource> _audioFactory;
+    private readonly IClipboard _clipboard;
+    private bool _clipboardEnabled;
     private readonly object _audioGate = new();
     private readonly List<AudioSubscriber> _audioSubscribers = new();
     private IAudioSource? _audioSource;
@@ -111,7 +116,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private TaskCompletionSource _frameSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _captureWake = new(0, 1);
 
-    private RiftDeskServer(RiftDeskOptions options, PairingService pairing, InputArbiter arbiter, IScreenSource screen, bool ownsScreen, string webRoot, ITailscaleCli? tailscaleCli, Func<IAudioSource>? audioSourceFactory)
+    private RiftDeskServer(RiftDeskOptions options, PairingService pairing, InputArbiter arbiter, IScreenSource screen, bool ownsScreen, string webRoot, ITailscaleCli? tailscaleCli, Func<IAudioSource>? audioSourceFactory, IClipboard? clipboard)
     {
         _options = options;
         _pairing = pairing;
@@ -123,6 +128,8 @@ public sealed class RiftDeskServer : IAsyncDisposable
         _tailscale = new TailscaleIntegration(options.TailscaleEnabled, options.TailscaleHttpsPort, options.TailscaleExecutablePath, tailscaleCli);
         _audioFactory = audioSourceFactory ?? (() => new WasapiLoopbackAudioSource());
         _audioEnabled = options.AudioEnabled;
+        _clipboard = clipboard ?? new WindowsClipboard();
+        _clipboardEnabled = options.ClipboardEnabled;
         _pairing.Changed += OnPairingChanged;
         _arbiter.EnabledChanged += OnInputEnabledChanged;
     }
@@ -200,6 +207,14 @@ public sealed class RiftDeskServer : IAsyncDisposable
     /// <summary>Output channel count of the audio stream (always stereo).</summary>
     public int AudioChannels => PcmConversion.OutputChannels;
 
+    // ------------------------------------------------------------------ clipboard surface
+
+    /// <summary>Whether paired clients may read/write the host clipboard text on request.</summary>
+    public bool ClipboardEnabled => Volatile.Read(ref _clipboardEnabled);
+
+    /// <summary>Enables or disables on-demand clipboard text exchange for connected clients.</summary>
+    public void SetClipboardEnabled(bool enabled) => Volatile.Write(ref _clipboardEnabled, enabled);
+
     /// <summary>Raised (any thread) when audio sharing is toggled, listeners connect/disconnect, or capture fails.</summary>
     public event Action? AudioChanged;
 
@@ -243,7 +258,8 @@ public sealed class RiftDeskServer : IAsyncDisposable
         IScreenSource? screen = null,
         CancellationToken ct = default,
         ITailscaleCli? tailscaleCli = null,
-        Func<IAudioSource>? audioSourceFactory = null)
+        Func<IAudioSource>? audioSourceFactory = null,
+        IClipboard? clipboard = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         var normalized = options.Normalize();
@@ -274,7 +290,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
         var arbiter = new InputArbiter(sink, normalized.InputEnabled);
         var webRoot = Path.GetFullPath(normalized.WebRoot ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"));
 
-        var server = new RiftDeskServer(normalized, pairing, arbiter, screenSource, ownsScreen, webRoot, tailscaleCli, audioSourceFactory);
+        var server = new RiftDeskServer(normalized, pairing, arbiter, screenSource, ownsScreen, webRoot, tailscaleCli, audioSourceFactory, clipboard);
         try
         {
             await server.StartCoreAsync(ct).ConfigureAwait(false);
@@ -607,6 +623,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
                 display = new { width = size.Width, height = size.Height },
                 inputEnabled = _arbiter.Enabled,
                 audio = AudioEnabled,
+                clipboard = ClipboardEnabled,
             }).ConfigureAwait(false);
             return;
         }
@@ -980,6 +997,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
                 stream = new { fps = _options.Fps, quality = _options.JpegQuality },
                 inputEnabled = _arbiter.Enabled,
                 audio = AudioEnabled,
+                clipboard = ClipboardEnabled,
                 clientId = conn.Id,
             }, JsonOpts);
             if (!await SendAsync(conn, Encoding.UTF8.GetBytes(welcome), WebSocketMessageType.Text, ct).ConfigureAwait(false))
@@ -1207,10 +1225,76 @@ public sealed class RiftDeskServer : IAsyncDisposable
                 case "releaseAll":
                     _arbiter.ReleaseConnection(conn.Id);
                     return null;
+                case "clipboardGet":
+                {
+                    var requestId = GetString(root, "requestId");
+                    await SendClipboardTextAsync(conn, requestId, ct).ConfigureAwait(false);
+                    return null;
+                }
+                case "clipboardSet":
+                {
+                    var requestId = GetString(root, "requestId");
+                    var text = GetString(root, "text");
+                    bool ok;
+                    string? error = null;
+                    if (!ClipboardEnabled)
+                    {
+                        ok = false;
+                        error = "clipboard_disabled";
+                    }
+                    else if (text == null)
+                    {
+                        ok = false;
+                        error = "invalid_request";
+                    }
+                    else if (text.Length > MaxClipboardChars)
+                    {
+                        ok = false;
+                        error = "too_large";
+                    }
+                    else
+                    {
+                        try { ok = _clipboard.SetText(text); }
+                        catch { ok = false; }
+                        if (!ok) error = "clipboard_unavailable";
+                    }
+                    var reply = JsonSerializer.SerializeToUtf8Bytes(new { type = "clipboardSet", ok, error, requestId }, JsonOpts);
+                    await SendAsync(conn, reply, WebSocketMessageType.Text, ct).ConfigureAwait(false);
+                    return null;
+                }
                 default:
                     return null; // unknown types are ignored
             }
         }
+    }
+
+    /// <summary>Answers a clipboardGet request with the host's clipboard text (bounded to <see cref="MaxClipboardChars"/>).</summary>
+    private async Task SendClipboardTextAsync(Connection conn, string? requestId, CancellationToken ct)
+    {
+        string? text = null;
+        string? error = null;
+        bool truncated = false;
+        if (!ClipboardEnabled)
+        {
+            error = "clipboard_disabled";
+        }
+        else
+        {
+            try { text = _clipboard.GetText(); }
+            catch { text = null; }
+            if (string.IsNullOrEmpty(text))
+            {
+                text = null;
+                error = "empty";
+            }
+            else if (text.Length > MaxClipboardChars)
+            {
+                text = text[..MaxClipboardChars];
+                truncated = true;
+            }
+        }
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new { type = "clipboard", text, error, truncated, requestId }, JsonOpts);
+        await SendAsync(conn, payload, WebSocketMessageType.Text, ct).ConfigureAwait(false);
     }
 
     private static string? GetString(JsonElement root, string name) =>

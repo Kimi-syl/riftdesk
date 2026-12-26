@@ -71,11 +71,12 @@ Success `200`:
   "version": "0.1.0",
   "display": { "width": 1920, "height": 1080 },
   "inputEnabled": true,
-  "audio": true
+  "audio": true,
+  "clipboard": true
 }
 ```
 
-Invalid/revoked token: `401 { "error": "unauthorized" }`. `audio` reports whether the host is currently sharing system audio on `/ws/audio`.
+Invalid/revoked token: `401 { "error": "unauthorized" }`. `audio` reports whether the host is currently sharing system audio on `/ws/audio`; `clipboard` reports whether on-demand clipboard text exchange is allowed.
 
 ### CORS
 
@@ -111,11 +112,12 @@ Immediately after the upgrade the host sends `welcome`:
   "stream": { "fps": 12, "quality": 60 },
   "inputEnabled": true,
   "audio": true,
+  "clipboard": true,
   "clientId": "c-3"
 }
 ```
 
-`display` is the captured display's physical pixel size. All absolute mouse coordinates are relative to this display. `audio` is `true` when the host operator has system audio sharing enabled (older hosts omit it; clients treat omission as `true` and handle `/ws/audio` failures gracefully).
+`display` is the captured display's physical pixel size. All absolute mouse coordinates are relative to this display. `audio` is `true` when the host operator has system audio sharing enabled (older hosts omit it; clients treat omission as `true` and handle `/ws/audio` failures gracefully). `clipboard` is `true` when the host allows on-demand clipboard text exchange (older hosts omit it; clients treat omission as `true`).
 
 Other server messages:
 
@@ -266,6 +268,30 @@ ws://<host>:47800/ws/audio?token=<urlencoded token>
 - Audio is **receive-only**; the client has no microphone upload and no audio input message exists.
 - Turning sharing off on the host closes every audio listener with **1000** and pushes `{ "type": "audio", "enabled": false }` on each `/ws` session socket.
 
+### 2.7 Clipboard text exchange (on-demand, on `/ws`)
+
+Clients can exchange plain text with the host clipboard on demand; nothing is monitored or streamed automatically.
+
+Client → server:
+
+```json
+{ "type": "clipboardGet", "requestId": "cb-1" }
+{ "type": "clipboardSet", "text": "hello", "requestId": "cb-2" }
+```
+
+Server → client replies (the same `/ws` socket; `requestId` is echoed when the client supplied a string):
+
+```json
+{ "type": "clipboard", "text": "hello", "error": null, "truncated": false, "requestId": "cb-1" }
+{ "type": "clipboard", "text": null, "error": "empty", "truncated": false, "requestId": "cb-3" }
+{ "type": "clipboardSet", "ok": true, "error": null, "requestId": "cb-2" }
+```
+
+- Text is limited to **8,192 characters**. `clipboardGet` truncates longer host clipboard text and sets `"truncated": true`; `clipboardSet` rejects longer input with `"error": "too_large"` and leaves the host clipboard unchanged.
+- Error codes: `empty` (host clipboard has no text), `clipboard_disabled` (host started with `--no-clipboard` or disabled it), `too_large`, `clipboard_unavailable` (the host clipboard is locked by another app), `invalid_request` (missing `text`).
+- Only `CF_UNICODETEXT` plain text is exchanged. Images, files, and clipboard history are never read or written.
+- Hosts that do not support clipboard exchange ignore the message types; clients should time out unanswered requests (recommended: 3.5 s).
+
 ## 3. Supported key codes
 
 The host maps physical `KeyboardEvent.code` values. The authoritative table lives in `host/RiftDesk.Core/Input/KeyMap.cs`. Required coverage for 0.1.0:
@@ -296,4 +322,5 @@ Layout JSON is versioned and validated on import. Coordinates are percentages of
 - LAN HTTP/WS is unencrypted by default for zero-configuration use. For untrusted networks use `--tls-cert` (PFX) on the host, or put the host behind a trusted TLS reverse proxy / Tailscale Serve. See `docs/SECURITY.md`.
 - The host UI shows connected clients, lets the operator pause remote input, regenerate the PIN, disconnect active clients, toggle system audio sharing, and manage paired devices (per-device revoke and revoke all). Revocation removes the stored token hash and closes any live connection authenticated with it; the client's next request gets 401.
 - System audio is captured (WASAPI loopback of the default playback device) only while the operator has sharing enabled **and** at least one paired, connected client is listening. Audio goes only to authenticated sessions over the same connection as the screen; it is never recorded or written to disk by RiftDesk.
+- Clipboard text is read from (`clipboardGet`) or written to (`clipboardSet`) the host clipboard only when an authenticated paired client explicitly asks; there is no background clipboard monitoring. Use `--no-clipboard` to disable it entirely. Clipboard content is relayed to the requesting client only and is never logged or persisted.
 - The host never creates or uses a virtual Xbox/gamepad device.

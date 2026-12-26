@@ -14,6 +14,8 @@ import {
   pingMessage,
   releaseAllMessage,
   type ClientMessage,
+  type ClipboardMessage,
+  type ClipboardSetResultMessage,
   type ParsedFrame,
   type WelcomeMessage,
 } from './protocol';
@@ -47,6 +49,8 @@ export interface ConnectionCallbacks {
   onFrame?: (frame: ParsedFrame, buffer: ArrayBuffer) => void;
   onInputEnabled?: (enabled: boolean) => void;
   onAudioEnabled?: (enabled: boolean) => void;
+  onClipboard?: (msg: ClipboardMessage) => void;
+  onClipboardSet?: (msg: ClipboardSetResultMessage) => void;
   onHostError?: (code: string | undefined, message: string | undefined) => void;
   onServerShutdown?: () => void;
   onLatency?: (rttMs: number) => void;
@@ -312,6 +316,12 @@ export class HostConnection {
         break;
       case 'audio':
         this.opts.callbacks.onAudioEnabled?.(msg.enabled);
+        break;
+      case 'clipboard':
+        this.opts.callbacks.onClipboard?.(msg);
+        break;
+      case 'clipboardSet':
+        this.opts.callbacks.onClipboardSet?.(msg);
         break;
       case 'error':
         this.opts.callbacks.onHostError?.(msg.code, msg.message);

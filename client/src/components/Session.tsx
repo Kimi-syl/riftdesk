@@ -51,6 +51,7 @@ import {
 } from '../lib/clientInfo';
 import { useElementSize, useLatest, useLayouts, useMediaQuery, usePrefs } from '../lib/hooks';
 import { useHostAudio } from '../lib/useAudio';
+import { clipboardErrorMessage, copyTextToDevice } from '../lib/clipboard';
 import { InputStateManager } from '../lib/inputState';
 import { KeyboardCapture } from '../lib/keyboard';
 import { isTypingTarget } from '../lib/keys';
@@ -58,6 +59,8 @@ import { LookAccumulator } from '../lib/look';
 import {
   clamp,
   clampWheelDelta,
+  clipboardGetMessage,
+  clipboardSetMessage,
   looksLikeJpeg,
   mouseMoveMessage,
   mouseMoveRelMessage,
@@ -167,6 +170,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
   const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [hostAudioEnabled, setHostAudioEnabled] = useState(true);
+  const [hostClipboardEnabled, setHostClipboardEnabled] = useState(true);
 
   /* --------------------------------- refs --------------------------------- */
 
@@ -244,6 +248,58 @@ export function Session({ target, onDisconnect }: SessionProps) {
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  // Clipboard request tracking: replies are matched by requestId; unanswered requests time out.
+  const clipboardReqRef = useRef(0);
+  const clipboardPendingRef = useRef<Map<string, number>>(new Map());
+  const clearClipboardPending = useCallback((id: string) => {
+    const timer = clipboardPendingRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      clipboardPendingRef.current.delete(id);
+    }
+  }, []);
+  const clearAllClipboardPending = useCallback(() => {
+    for (const timer of clipboardPendingRef.current.values()) window.clearTimeout(timer);
+    clipboardPendingRef.current.clear();
+  }, []);
+  const trackClipboardPending = useCallback(
+    (id: string) => {
+      const timer = window.setTimeout(() => {
+        clipboardPendingRef.current.delete(id);
+        pushToast('The host did not answer the clipboard request. Is the PC host up to date?', 'warn');
+      }, 3500);
+      clipboardPendingRef.current.set(id, timer);
+    },
+    [pushToast],
+  );
+  const requestPcClipboard = useCallback(() => {
+    const conn = connRef.current;
+    if (!conn || !conn.isOpen) {
+      pushToast('Not connected to the host.', 'warn');
+      return;
+    }
+    const id = `cb-${++clipboardReqRef.current}`;
+    trackClipboardPending(id);
+    conn.send(clipboardGetMessage(id));
+  }, [pushToast, trackClipboardPending]);
+  const sendClipboardToPc = useCallback(
+    (text: string) => {
+      const conn = connRef.current;
+      if (!conn || !conn.isOpen) {
+        pushToast('Not connected to the host.', 'warn');
+        return;
+      }
+      if (!text) {
+        pushToast('Type or paste some text to send first.', 'info');
+        return;
+      }
+      const id = `cb-${++clipboardReqRef.current}`;
+      trackClipboardPending(id);
+      conn.send(clipboardSetMessage(text, id));
+    },
+    [pushToast, trackClipboardPending],
+  );
 
   const audioConnected = phase === 'connected' && welcomed && !endState;
   const { state: audioState, unlock: unlockAudio } = useHostAudio({
@@ -385,6 +441,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
     setHostVersion('');
     setInputEnabled(true);
     setHostAudioEnabled(true);
+    setHostClipboardEnabled(true);
 
     const clearReconnectTimer = () => {
       if (reconnectTimerRef.current !== null) {
@@ -425,6 +482,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
           setPhase(next);
           if (next !== 'disconnected') return;
           if (!detail || detail.intentional) return;
+          clearAllClipboardPending();
           setLastDetail(detail);
           // Safety: never leave anything held after the socket is gone.
           keyboardRef.current?.releaseAll();
@@ -483,6 +541,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
           setHostVersion(msg.version || '');
           setInputEnabled(msg.inputEnabled !== false);
           setHostAudioEnabled(msg.audio !== false);
+          setHostClipboardEnabled(msg.clipboard !== false);
           setWelcomed(true);
           setPhase('connected');
           setRtt(null);
@@ -509,6 +568,38 @@ export function Session({ target, onDisconnect }: SessionProps) {
         },
         onAudioEnabled: (enabled) => {
           if (!cancelled) setHostAudioEnabled(enabled);
+        },
+        onClipboard: (msg) => {
+          if (cancelled) return;
+          if (msg.requestId) clearClipboardPending(msg.requestId);
+          if (msg.error) {
+            pushToast(clipboardErrorMessage(msg.error), msg.error === 'empty' ? 'info' : 'warn');
+            return;
+          }
+          const text = msg.text ?? '';
+          if (!text) {
+            pushToast('The PC clipboard is empty.', 'info');
+            return;
+          }
+          void copyTextToDevice(text).then((ok) => {
+            if (cancelled) return;
+            if (ok) {
+              pushToast(
+                msg.truncated
+                  ? 'Copied the PC clipboard to this device (truncated to 8,192 characters).'
+                  : 'PC clipboard copied to this device.',
+                'ok',
+              );
+            } else {
+              pushToast('Could not write to this device\u2019s clipboard (permission denied or insecure page).', 'warn');
+            }
+          });
+        },
+        onClipboardSet: (msg) => {
+          if (cancelled) return;
+          if (msg.requestId) clearClipboardPending(msg.requestId);
+          if (msg.ok) pushToast('Sent to the PC clipboard.', 'ok');
+          else pushToast(clipboardErrorMessage(msg.error), 'warn');
         },
         onHostError: (code, message) => {
           if (cancelled) return;
@@ -539,6 +630,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
       cancelled = true;
       cancelledRef.current = true;
       clearReconnectTimer();
+      clearAllClipboardPending();
       retryNowRef.current = null;
       const current = connRef.current;
       // Release everything we hold while the socket is still open, then close.
@@ -1347,6 +1439,9 @@ export function Session({ target, onDisconnect }: SessionProps) {
               setCaptureOn(next);
               if (!next) keyboardRef.current?.releaseAll();
             }}
+            clipboardEnabled={hostClipboardEnabled}
+            onGetPcClipboard={requestPcClipboard}
+            onSendClipboard={sendClipboardToPc}
           />
         )}
 

@@ -1576,6 +1576,45 @@ svg {
   box-shadow: 0 0 0 1px rgba(200, 255, 77, 0.45), 0 0 14px rgba(200, 255, 77, 0.25);
 }
 
+.clipboard-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.clipboard-row-end {
+  justify-content: flex-end;
+}
+
+.clipboard-note {
+  margin-right: auto;
+  color: var(--muted, #8d9cae);
+  font-size: 12px;
+}
+
+.clipboard-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 78px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  resize: vertical;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(8, 12, 20, 0.65);
+  color: inherit;
+  font: inherit;
+  line-height: 1.45;
+}
+
+.clipboard-input:focus {
+  outline: none;
+  border-color: rgba(200, 255, 77, 0.55);
+  box-shadow: 0 0 0 3px rgba(200, 255, 77, 0.12);
+}
+
 /* stage */
 
 .stage {

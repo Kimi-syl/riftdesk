@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Drawing;
 using RiftDesk.Core.Audio;
 using RiftDesk.Core.Capture;
+using RiftDesk.Core.Clipboard;
 using RiftDesk.Core.Input;
 
 namespace RiftDesk.Tests.Fakes;
@@ -187,6 +188,49 @@ public sealed class FakeAudioSource : IAudioSource
             _capturing = false;
         }
         Failed?.Invoke(message);
+    }
+}
+
+/// <summary>Fake text clipboard: records reads/writes and can simulate an unavailable clipboard.</summary>
+public sealed class FakeClipboard : IClipboard
+{
+    private readonly object _gate = new();
+    private string? _text;
+    private int _getCalls;
+    private int _setCalls;
+    private readonly List<string> _history = new();
+
+    public bool FailSet { get; set; }
+
+    public string? Text
+    {
+        get { lock (_gate) return _text; }
+        set { lock (_gate) _text = value; }
+    }
+
+    public int GetCalls { get { lock (_gate) return _getCalls; } }
+    public int SetCalls { get { lock (_gate) return _setCalls; } }
+    public IReadOnlyList<string> SetHistory { get { lock (_gate) return _history.ToList(); } }
+
+    public string? GetText()
+    {
+        lock (_gate)
+        {
+            _getCalls++;
+            return _text;
+        }
+    }
+
+    public bool SetText(string text)
+    {
+        lock (_gate)
+        {
+            _setCalls++;
+            if (FailSet) return false;
+            _text = text;
+            _history.Add(text);
+            return true;
+        }
     }
 }
 

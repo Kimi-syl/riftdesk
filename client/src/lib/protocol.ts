@@ -21,6 +21,7 @@ export const MAX_REL_DELTA = 2048;
 export const MAX_WHEEL_DELTA = 1200;
 export const MAX_SOURCE_LENGTH = 80;
 export const MAX_TEXT_MESSAGE_BYTES = 16 * 1024;
+export const MAX_CLIPBOARD_CHARS = 8192;
 
 export type MouseButton = 'left' | 'right' | 'middle';
 export type KeyAction = 'down' | 'up';
@@ -122,12 +123,31 @@ export interface WelcomeMessage {
   inputEnabled: boolean;
   /** Whether the host currently shares system audio (defaults to true for older hosts). */
   audio?: boolean;
+  /** Whether the host allows on-demand clipboard text exchange (defaults to true for older hosts). */
+  clipboard?: boolean;
   clientId?: string;
 }
 
 export interface AudioStateMessage {
   type: 'audio';
   enabled: boolean;
+}
+
+/** Reply to `clipboardGet`: the host's clipboard text (or an error code). */
+export interface ClipboardMessage {
+  type: 'clipboard';
+  text: string | null;
+  error?: string;
+  truncated?: boolean;
+  requestId?: string;
+}
+
+/** Reply to `clipboardSet`: whether the host wrote the text to its clipboard. */
+export interface ClipboardSetResultMessage {
+  type: 'clipboardSet';
+  ok: boolean;
+  error?: string;
+  requestId?: string;
 }
 
 export interface PongMessage {
@@ -160,6 +180,8 @@ export type ServerMessage =
   | PongMessage
   | InputEnabledMessage
   | AudioStateMessage
+  | ClipboardMessage
+  | ClipboardSetResultMessage
   | ServerErrorMessage
   | ServerShutdownMessage
   | UnknownServerMessage;
@@ -196,6 +218,7 @@ export function parseServerMessage(text: string): ServerMessage | null {
         clientId: typeof obj.clientId === 'string' ? obj.clientId : undefined,
       };
       if (typeof obj.audio === 'boolean') msg.audio = obj.audio;
+      if (typeof obj.clipboard === 'boolean') msg.clipboard = obj.clipboard;
       if (obj.stream && typeof obj.stream === 'object') {
         msg.stream = {
           fps: typeof streamRaw.fps === 'number' ? streamRaw.fps : undefined,
@@ -210,6 +233,22 @@ export function parseServerMessage(text: string): ServerMessage | null {
       return { type: 'input', enabled: obj.enabled === true };
     case 'audio':
       return { type: 'audio', enabled: obj.enabled === true };
+    case 'clipboard': {
+      const msg: ClipboardMessage = {
+        type: 'clipboard',
+        text: typeof obj.text === 'string' ? obj.text : null,
+      };
+      if (typeof obj.error === 'string') msg.error = obj.error;
+      if (obj.truncated === true) msg.truncated = true;
+      if (typeof obj.requestId === 'string') msg.requestId = obj.requestId;
+      return msg;
+    }
+    case 'clipboardSet': {
+      const msg: ClipboardSetResultMessage = { type: 'clipboardSet', ok: obj.ok === true };
+      if (typeof obj.error === 'string') msg.error = obj.error;
+      if (typeof obj.requestId === 'string') msg.requestId = obj.requestId;
+      return msg;
+    }
     case 'error':
       return {
         type: 'error',
@@ -267,6 +306,15 @@ export interface MouseWheelMessage {
   action: 'wheel';
   deltaY: number;
 }
+export interface ClipboardGetMessage {
+  type: 'clipboardGet';
+  requestId: string;
+}
+export interface ClipboardSetMessage {
+  type: 'clipboardSet';
+  text: string;
+  requestId: string;
+}
 
 export type ClientMessage =
   | AckMessage
@@ -276,7 +324,9 @@ export type ClientMessage =
   | MouseMoveMessage
   | MouseMoveRelMessage
   | MouseButtonMessage
-  | MouseWheelMessage;
+  | MouseWheelMessage
+  | ClipboardGetMessage
+  | ClipboardSetMessage;
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -337,6 +387,15 @@ export function releaseAllMessage(): ReleaseAllMessage {
 
 export function pingMessage(t: number): PingMessage {
   return { type: 'ping', t };
+}
+
+export function clipboardGetMessage(requestId: string): ClipboardGetMessage {
+  return { type: 'clipboardGet', requestId };
+}
+
+export function clipboardSetMessage(text: string, requestId: string): ClipboardSetMessage {
+  const trimmed = String(text ?? '').slice(0, MAX_CLIPBOARD_CHARS);
+  return { type: 'clipboardSet', text: trimmed, requestId };
 }
 
 function toFiniteNumber(value: unknown, fallback: number): number {

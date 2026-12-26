@@ -37,12 +37,13 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 | Host | Headless mode for QA/automation (`--headless`, `--ready-file`, fixed `--pin`) | [x] |
 | Host | Live screen streaming: GDI capture -> JPEG frames over WebSocket, flow-controlled with acks (12 fps / quality 60 defaults) | [x] |
 | Host | System audio streaming: WASAPI loopback of the default playback device -> stereo 16-bit PCM over `/ws/audio` (20 ms chunks, ~60 ms client jitter buffer); host toggle, `--no-audio`, lazy capture only while a paired client listens | [x] |
+| Host | Clipboard text exchange (on-demand): `clipboardGet` / `clipboardSet` over `/ws`, plain text only, 8,192-char cap, no background monitoring, `--no-clipboard` to disable | [x] |
 | Host | Real keyboard input: W3C key codes -> scan codes via `SendInput`, multi-source refcount, combos, multi-touch holds | [x] |
 | Host | Real mouse input: absolute pointer, relative mouse-look (`moveRel`), left/right/middle buttons, wheel | [x] |
 | Host | Hard auto-release: socket close, abort, timeout, pause, disconnect-all, shutdown all release every held key/button | [x] |
 | Host | Pairing: 6-digit PIN (5 min, rotates), 10-token cap, SHA-256-hashed tokens persisted, per-IP brute-force lockout | [x] |
 | Host | Paired-devices dialog: lists every paired device (name, paired date, last seen, connected status), revoke one device or revoke all; revoking immediately disconnects that device | [x] |
-| Host | Tray icon: closing the window hides to the system tray while the host keeps serving; tray menu (Open, Copy link, New PIN, Disconnect all, Paired devices, Start with Windows, Exit); single-instance UI | [x] |
+| Host | Tray icon: closing the window hides to the system tray while the host keeps serving; tray menu (Open, Copy link, New PIN, Disconnect all, Paired devices, Allow clipboard exchange, Start with Windows, Exit); single-instance UI | [x] |
 | Host | TLS via PFX (`--tls-cert` / `--tls-password`) -> HTTPS + WSS | [x] |
 | Host | Native Tailscale integration: detects the installed tailnet, publishes via Tailscale Serve HTTPS, shows the tailnet URL/QR, and never enables public Funnel | [x] |
 | Web client | Boot/connect screen: same-origin auto-detect, remote host form, recent hosts, friendly errors | [x] |
@@ -54,12 +55,13 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 | Web client | Layout editor: drag/resize, add/delete/duplicate layouts and items, record key combos, opacity, export/import JSON | [x] |
 | Web client | Settings: sensitivity (0.2-5.0), overlay opacity, tap-canvas behaviour, PC sound on/off + volume, keep-screen-awake, **Release all keys** panic button | [x] |
 | Web client | Sound: toolbar Sound button, "Tap to hear PC sound" autoplay unlock, volume slider, graceful "host is not sharing audio" / unavailable states, wake lock to stop the phone sleeping mid-game | [x] |
+| Web client | Settings -> Clipboard: **Copy PC clipboard** to this device, load this device's clipboard, type/paste text and **Send to PC** (8,192-char cap, clear errors, works on plain LAN HTTP via copy fallback) | [x] |
 | Web client | PWA: manifest, icons, offline app-shell service worker (never caches `/api` or `/ws`), standalone, safe areas, fullscreen | [x] |
 | Web client | Capacitor-aware: absolute host URLs, token per host origin, works from the native bundle origin | [x] |
 | Mobile shells | Capacitor 9 Android + iOS projects (`com.riftdesk.app`, webDir `../client/dist`), cleartext/ATS for LAN HTTP, dark background, both orientations | [x] signed Android APK + unsigned iOS IPA built in GitHub Actions; installing on iPhone requires Apple signing |
 | Tooling | `scripts/build.ps1` one-command release build (client + tests + self-contained single-file host + zip) | [x] |
 | Tooling | `scripts/run-host.ps1`, `scripts/dev.ps1` | [x] |
-| Not in 0.1.0 | File transfer, clipboard sync, microphone upload, gamepad emulation, cloud relay, view-only role, auto-update | [ ] |
+| Not in 0.1.0 | File transfer, automatic/background clipboard sync, microphone upload, gamepad emulation, cloud relay, view-only role, auto-update | [ ] |
 
 ---
 
@@ -133,6 +135,20 @@ Status at 0.1.0. See [Limitations](#limitations--known-issues) for the honest ga
 **With the native app:** build and install the Android/iOS shell (see [Mobile native build](#mobile-native-build)), then enter `http://<your-pc-ip>:47800` and the PIN on the connect screen.
 
 > **Firewall:** if the phone cannot reach the host, the most common cause is Windows Defender Firewall. Allow TCP port 47800 on private networks - exact steps in [docs/DEPLOY.md](docs/DEPLOY.md#windows-firewall).
+
+### Optional: install app-style (Start Menu shortcut)
+
+Prefer not to run the exe from a folder each time? The release zip is portable; this script copies it into `%LOCALAPPDATA%\Programs\RiftDesk` and adds a Start Menu shortcut (paired-device data stays in `%LOCALAPPDATA%\RiftDesk` and is kept across updates):
+
+```powershell
+# from the repository root (builds first if dist\RiftDesk-Host-win-x64 is missing)
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Launch
+
+# with a Desktop shortcut, autostart at sign-in, and (from an Administrator shell) a Private-network firewall rule
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -DesktopShortcut -StartWithWindows -FirewallRule -Launch
+```
+
+Updating later = stop RiftDesk (tray -> Exit), run the new build, and run `scripts\install.ps1` again. `-NoBuild` installs whatever is already in `dist\`.
 
 > **Sound:** the host shares PC audio automatically (toggle in the host window; `--no-audio` turns it off). In the session, tap the green **"Tap to hear PC sound"** chip (or the **Sound** toolbar button) once to satisfy browser autoplay rules; adjust volume in **Settings → Sound & display**. While connected, the phone keeps its screen awake.
 
@@ -238,7 +254,7 @@ The full threat model and operator guidance live in [docs/SECURITY.md](docs/SECU
 | `host/RiftDesk.InputProbe` | QA console tool that watches real key state and self-tests the real injection path |
 | `client/` | React + TypeScript + Vite PWA (overlay, layout editor, service worker, icons) |
 | `mobile/` | Capacitor 9 Android/iOS shells + sync/build scripts |
-| `scripts/` | `build.ps1`, `run-host.ps1`, `dev.ps1` |
+| `scripts/` | `build.ps1`, `install.ps1`, `run-host.ps1`, `dev.ps1` |
 | `docs/` | `PROTOCOL.md`, `ARCHITECTURE.md`, `SECURITY.md`, `MOBILE.md`, `DEPLOY.md` |
 | `qa/` | Independent E2E evidence: screenshots, logs, `REPORT.md` |
 | `dist/` | Build output: `RiftDesk-Host-win-x64/` and `RiftDesk-Host-win-x64.zip` (generated) |
@@ -281,6 +297,7 @@ npm --prefix client run dev          # Vite only (host must be on port 47800)
 | `--display <index>` | Captured display index (default primary). |
 | `--no-input` | Start with remote keyboard & mouse disabled. |
 | `--audio` / `--no-audio` | Share PC system audio (WASAPI loopback) with paired clients. Default on; `--no-audio` disables capture in UI and headless modes. |
+| `--clipboard` / `--no-clipboard` | Allow on-demand plain-text clipboard exchange with paired clients (default on; `--no-clipboard` disables it). |
 | `--tailscale` / `--no-tailscale` | Enable Tailscale Serve integration in headless mode / disable it in UI mode (UI mode enables it automatically when Tailscale is available). |
 | `--tailscale-https-port <port>` | Tailnet HTTPS port for Tailscale Serve, default `47843`. |
 | `--tls-cert <pfx>` `--tls-password <pw>` | Serve HTTPS + WSS with a PFX certificate. |
@@ -414,7 +431,7 @@ There is no separate Windows client app: on the PC, the client is the same PWA/w
 
 Honest list for 0.1.0:
 
-- **No file transfer or clipboard sync, and no microphone upload.** Video, system audio (PC -> device, receive-only) and input only.
+- **No file transfer, automatic clipboard sync, or microphone upload.** Video, system audio (PC -> device, receive-only), input, and on-demand plain-text clipboard exchange are supported. In the session, open **Settings -> Clipboard** to copy the PC clipboard to this device or send text to the PC clipboard (max 8,192 characters, plain text only, never monitored in the background). Start the host with `--no-clipboard` to turn it off.
 - **System audio needs an active Windows playback device.** The host captures the default playback device with WASAPI loopback (Requires Windows 10+; audio from apps using exclusive-mode WASAPI may be silent). If no device is available, the client shows a clear "unavailable" message and everything else keeps working. Audio starts only while the host toggle is on and at least one paired client is listening (`--no-audio` disables it entirely); browsers require one tap before audio can play.
 - **Anti-cheat / raw-input games may ignore or block synthetic input.** RiftDesk injects ordinary `SendInput` scan-code key and mouse events - no driver, no gamepad emulation, no anti-cheat bypass. Games that use exclusive raw input or kernel-level anti-cheat may not respond, and some may consider remote input a violation of their terms. Use it where remote play is permitted.
 - **No virtual gamepad.** Games that only support controllers are not supported; keyboard+mouse games only.

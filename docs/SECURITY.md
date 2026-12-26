@@ -30,6 +30,7 @@ The host window is the authority. It can:
 
 - Pause remote keyboard & mouse. This releases every held key/button immediately, ignores further input, and tells clients; viewing continues.
 - Share or stop sharing system audio (on by default): turning it off stops WASAPI loopback capture immediately and closes every `/ws/audio` listener; clients are notified on their session socket.
+- Toggle on-demand clipboard exchange from the tray menu (**Allow clipboard exchange**) or start with `--no-clipboard`. There is no background clipboard monitoring; text is only read or written when a paired client explicitly requests it.
 - Generate a new PIN.
 - Manage paired devices: per-device revoke and revoke all immediately disconnect the affected device(s) and delete their token hashes; the device must pair again with a fresh PIN.
 - Disconnect all clients. Every held key/button is released and sockets are closed.
@@ -46,11 +47,12 @@ The host does not support a view-only client or per-client permissions yet. Anyo
 
 ## Privacy and data handling
 
-- Screen frames are captured from the selected display and sent only to authenticated WebSocket connections. No screen data is stored on disk by the host.
+- Screen frames are captured from the selected display and sent only to authenticated WebSocket connections. No screen data is stored on disk by the host. (Clipboard text is exchanged on demand and never stored; use the tray menu's **Allow clipboard exchange** toggle or `--no-clipboard` to disable.)
 - Client layouts, sensitivity, overlay preferences, and host tokens are stored in browser `localStorage` on the client device. Clearing site data / uninstalling the app removes them.
 - The host stores device names and token hashes in `state.json`. PINs and raw tokens are not stored.
 - System audio (WASAPI loopback of the default playback device) is captured only while the operator has sharing enabled and at least one paired client holds an open `/ws/audio` connection. PCM chunks are relayed in memory to authenticated listeners; they are never recorded, logged, or written to disk. Audio is receive-only: RiftDesk never opens a microphone.
-- No clipboard, file transfer, telemetry, or cloud relay exists. Nothing leaves the LAN except traffic you explicitly route (e.g., via Tailscale or a reverse proxy).
+- Clipboard exchange is on-demand plain text only (`clipboardGet` / `clipboardSet`); nothing is monitored in the background, and `--no-clipboard` disables it. Clipboard text is never logged or stored.
+- No file transfer, telemetry, or cloud relay exists. Nothing leaves the LAN except traffic you explicitly route (e.g., via Tailscale or a reverse proxy).
 
 ## Known limitations / future work
 

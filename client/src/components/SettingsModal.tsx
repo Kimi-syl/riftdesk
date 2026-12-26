@@ -3,8 +3,22 @@
  * tap/click mapping, keyboard capture and the release-all panic button.
  */
 
-import { useId, type ReactNode } from 'react';
-import { Gauge, Hand, Keyboard, Layers, LifeBuoy, MousePointerClick, Smartphone, Siren, Sparkles, Volume2 } from 'lucide-react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
+import {
+  Clipboard,
+  ClipboardPaste,
+  Gauge,
+  Hand,
+  Keyboard,
+  Layers,
+  LifeBuoy,
+  MousePointerClick,
+  Send,
+  Smartphone,
+  Siren,
+  Sparkles,
+  Volume2,
+} from 'lucide-react';
 import { Modal } from './Modal';
 import { useLayouts, usePrefs } from '../lib/hooks';
 import {
@@ -13,12 +27,20 @@ import {
   MIN_SENSITIVITY,
 } from '../lib/prefs';
 import { MAX_OPACITY, MIN_OPACITY } from '../lib/layouts';
+import { MAX_CLIPBOARD_CHARS } from '../lib/protocol';
+import { canReadDeviceClipboard, readDeviceClipboardText } from '../lib/clipboard';
 
 export interface SettingsModalProps {
   onClose: () => void;
   onReleaseAll: () => void;
   captureOn: boolean;
   onToggleCapture: (next: boolean) => void;
+  /** Host allows on-demand clipboard text exchange. */
+  clipboardEnabled: boolean;
+  /** Ask the host for its current clipboard text. */
+  onGetPcClipboard: () => void;
+  /** Send text to the host clipboard. */
+  onSendClipboard: (text: string) => void;
 }
 
 function ToggleRow({
@@ -62,17 +84,48 @@ function ToggleRow({
   );
 }
 
-export function SettingsModal({ onClose, onReleaseAll, captureOn, onToggleCapture }: SettingsModalProps) {
+export function SettingsModal({
+  onClose,
+  onReleaseAll,
+  captureOn,
+  onToggleCapture,
+  clipboardEnabled,
+  onGetPcClipboard,
+  onSendClipboard,
+}: SettingsModalProps) {
   const { store, prefs } = usePrefs();
   const { store: layoutStore, layout } = useLayouts();
   const sensId = useId();
   const opacityId = useId();
   const volumeId = useId();
   const volumePct = Math.round(prefs.volume * 100);
+  const canReadClipboard = useMemo(() => canReadDeviceClipboard(), []);
+  const [clipText, setClipText] = useState('');
+  const [clipNote, setClipNote] = useState<string | null>(null);
   const sliderPct = ((prefs.sensitivity - MIN_SENSITIVITY) / (MAX_SENSITIVITY - MIN_SENSITIVITY)) * 100;
   const opacity = layout.opacity ?? 1;
   const opacityPct = Math.round(opacity * 100);
   const opacityFill = ((opacity - MIN_OPACITY) / (MAX_OPACITY - MIN_OPACITY)) * 100;
+
+  const handleReadDeviceClipboard = async () => {
+    const text = await readDeviceClipboardText();
+    if (text === null) {
+      setClipNote('Clipboard access was blocked. Type or paste into the box instead.');
+      return;
+    }
+    setClipText(text.slice(0, MAX_CLIPBOARD_CHARS));
+    setClipNote(text.length > MAX_CLIPBOARD_CHARS ? 'Loaded (trimmed to 8,192 characters).' : 'Loaded from this device\u2019s clipboard.');
+  };
+
+  const handleSendClipboard = () => {
+    const text = clipText.slice(0, MAX_CLIPBOARD_CHARS);
+    if (!text) {
+      setClipNote('Type or paste some text first.');
+      return;
+    }
+    onSendClipboard(text);
+    setClipNote('Sending to the PC clipboard\u2026');
+  };
 
   return (
     <Modal
@@ -254,6 +307,71 @@ export function SettingsModal({ onClose, onReleaseAll, captureOn, onToggleCaptur
             <span>muted</span>
             <span>100%</span>
           </div>
+        </section>
+
+        {/* ----------------------------- clipboard ---------------------------- */}
+        <section className="set-section">
+          <div className="set-section-head">
+            <h3 className="set-section-title">
+              <Clipboard size={15} /> Clipboard
+            </h3>
+          </div>
+          {clipboardEnabled ? (
+            <>
+              <p className="set-hint">
+                Send text between this device and the PC on demand - nothing is synced automatically. Up to 8,192
+                characters.
+              </p>
+              <div className="clipboard-row">
+                <button type="button" className="btn btn-secondary" onClick={onGetPcClipboard} data-testid="clipboard-get">
+                  <ClipboardPaste size={15} />
+                  Copy PC clipboard
+                </button>
+                {canReadClipboard && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => void handleReadDeviceClipboard()}
+                    data-testid="clipboard-read-device"
+                  >
+                    <Clipboard size={15} />
+                    Use this device&apos;s clipboard
+                  </button>
+                )}
+              </div>
+              <textarea
+                className="clipboard-input"
+                value={clipText}
+                maxLength={MAX_CLIPBOARD_CHARS}
+                rows={3}
+                placeholder="Type or paste text to send to the PC clipboard…"
+                onChange={(ev) => {
+                  setClipText(ev.target.value);
+                  setClipNote(null);
+                }}
+                aria-label="Text to send to the PC clipboard"
+                data-testid="clipboard-input"
+              />
+              <div className="clipboard-row clipboard-row-end">
+                {clipNote && <span className="clipboard-note">{clipNote}</span>}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleSendClipboard}
+                  disabled={!clipText}
+                  data-testid="clipboard-send"
+                >
+                  <Send size={15} />
+                  Send to PC
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="set-hint">
+              Clipboard exchange is turned off on the host. Start the host without <code>--no-clipboard</code> to
+              enable it.
+            </p>
+          )}
         </section>
 
         {/* ------------------------------ safety ------------------------------ */}

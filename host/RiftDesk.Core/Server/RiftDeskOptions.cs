@@ -47,6 +47,9 @@ public sealed class RiftDeskOptions
     /// <summary>Whether the host shares system audio (WASAPI loopback) with clients over <c>/ws/audio</c>.</summary>
     public bool AudioEnabled { get; set; } = true;
 
+    /// <summary>Whether paired clients may read/write plain-text clipboard content on request.</summary>
+    public bool ClipboardEnabled { get; set; } = true;
+
     /// <summary>Publish the host on the local Tailscale tailnet via `tailscale serve` when available.</summary>
     public bool TailscaleEnabled { get; set; }
 
@@ -117,6 +120,7 @@ public sealed class RiftDeskOptions
             TlsCertPath = TlsCertPath,
             TlsCertPassword = TlsCertPassword,
             AudioEnabled = AudioEnabled,
+            ClipboardEnabled = ClipboardEnabled,
             TailscaleEnabled = TailscaleEnabled,
             TailscaleHttpsPort = TailscaleHttpsPort,
             TailscaleExecutablePath = string.IsNullOrWhiteSpace(TailscaleExecutablePath) ? null : TailscaleExecutablePath.Trim(),

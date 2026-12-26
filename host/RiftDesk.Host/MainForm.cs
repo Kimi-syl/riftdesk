@@ -40,6 +40,7 @@ internal sealed class MainForm : Form
     private NotifyIcon _tray = null!;
     private ContextMenuStrip _trayMenu = null!;
     private ToolStripMenuItem _trayStartup = null!;
+    private ToolStripMenuItem _trayClipboard = null!;
 
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 250 };
 
@@ -433,6 +434,13 @@ internal sealed class MainForm : Form
         _trayMenu.Items.Add("New PIN", null, (_, _) => NewPin());
         _trayMenu.Items.Add("Disconnect all", null, (_, _) => _ = DisconnectAllAsync());
         _trayMenu.Items.Add("Paired devices\u2026", null, (_, _) => { RestoreFromTray(); OpenDevicesDialog(); });
+        _trayClipboard = new ToolStripMenuItem("Allow clipboard exchange");
+        _trayClipboard.Click += (_, _) =>
+        {
+            _trayClipboard.Checked = !_trayClipboard.Checked;
+            _server?.SetClipboardEnabled(_trayClipboard.Checked);
+        };
+        _trayMenu.Items.Add(_trayClipboard);
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayStartup = new ToolStripMenuItem("Start with Windows");
         _trayStartup.Click += (_, _) => ToggleStartWithWindows();
@@ -442,6 +450,7 @@ internal sealed class MainForm : Form
         _trayMenu.Opening += (_, _) =>
         {
             _trayStartup.Checked = IsStartWithWindowsEnabled();
+            _trayClipboard.Checked = _server?.ClipboardEnabled ?? false;
             var ready = _server != null && !_restarting;
             foreach (ToolStripItem item in _trayMenu.Items)
             {

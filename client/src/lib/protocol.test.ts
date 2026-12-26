@@ -10,6 +10,8 @@ import {
   ackMessage,
   clampRelDelta,
   clampWheelDelta,
+  clipboardGetMessage,
+  clipboardSetMessage,
   keyMessage,
   looksLikeJpeg,
   mouseButtonMessage,
@@ -165,6 +167,30 @@ describe('parseServerMessage', () => {
     expect(legacy).not.toHaveProperty('audio');
   });
 
+  it('parses clipboard and clipboardSet replies', () => {
+    expect(parseServerMessage(JSON.stringify({ type: 'clipboard', text: 'hi', requestId: 'r1' }))).toEqual({
+      type: 'clipboard',
+      text: 'hi',
+      requestId: 'r1',
+    });
+    expect(
+      parseServerMessage(JSON.stringify({ type: 'clipboard', text: null, error: 'empty', truncated: false, requestId: 'r2' })),
+    ).toEqual({ type: 'clipboard', text: null, error: 'empty', requestId: 'r2' });
+    expect(
+      parseServerMessage(JSON.stringify({ type: 'clipboard', text: 'abc', truncated: true, requestId: 'r3' })),
+    ).toEqual({ type: 'clipboard', text: 'abc', truncated: true, requestId: 'r3' });
+    expect(parseServerMessage(JSON.stringify({ type: 'clipboardSet', ok: true, requestId: 's1' }))).toEqual({
+      type: 'clipboardSet',
+      ok: true,
+      requestId: 's1',
+    });
+    expect(parseServerMessage(JSON.stringify({ type: 'clipboardSet', ok: false, error: 'too_large' }))).toEqual({
+      type: 'clipboardSet',
+      ok: false,
+      error: 'too_large',
+    });
+  });
+
   it('marks unknown types and ignores malformed input', () => {
     expect(parseServerMessage(JSON.stringify({ type: 'frames' }))).toEqual({ type: 'unknown', rawType: 'frames' });
     expect(parseServerMessage('not json')).toBeNull();
@@ -225,5 +251,12 @@ describe('client message builders', () => {
     expect(ackMessage(42)).toEqual({ type: 'ack', seq: 42 });
     expect(pingMessage(1000)).toEqual({ type: 'ping', t: 1000 });
     expect(releaseAllMessage()).toEqual({ type: 'releaseAll' });
+  });
+
+  it('clipboard messages carry a requestId and clamp long text', () => {
+    expect(clipboardGetMessage('r1')).toEqual({ type: 'clipboardGet', requestId: 'r1' });
+    expect(clipboardSetMessage('hello', 'r2')).toEqual({ type: 'clipboardSet', text: 'hello', requestId: 'r2' });
+    const long = clipboardSetMessage('x'.repeat(20000), 'r3');
+    expect(long.text.length).toBe(8192);
   });
 });

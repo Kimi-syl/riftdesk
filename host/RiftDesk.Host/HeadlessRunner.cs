@@ -163,6 +163,7 @@ internal static class HeadlessRunner
         log.Line($"stream: {options.Fps} fps, JPEG quality {options.JpegQuality}, display {options.DisplayIndex} ({server.Screen.DisplaySize.Width}x{server.Screen.DisplaySize.Height})");
         log.Line($"remote input: {(options.InputEnabled ? "enabled" : "disabled at start")}");
         log.Line($"system audio: {(options.AudioEnabled ? "enabled (WASAPI loopback, starts when a client listens)" : "disabled")}");
+        log.Line($"clipboard exchange: {(options.ClipboardEnabled ? "enabled (on-demand text only)" : "disabled")}");
         LogTailscale();
         log.Line($"ready file: {readyPath ?? "(none)"}");
         if (readyPath != null)
@@ -388,6 +389,11 @@ internal static class HeadlessRunner
                 ["bitsPerSample"] = 16,
                 ["chunkMs"] = 20,
                 ["error"] = server.LastAudioError,
+            },
+            ["clipboard"] = new Dictionary<string, object?>
+            {
+                ["enabled"] = server.ClipboardEnabled,
+                ["maxChars"] = RiftDeskServer.MaxClipboardChars,
             },
             ["fps"] = options.Fps,
             ["quality"] = options.JpegQuality,
