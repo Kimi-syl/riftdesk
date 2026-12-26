@@ -1065,7 +1065,11 @@ internal sealed class MainForm : Form
         Draw.FillRound(g, new RectangleF(180, 768, 54, 32), 9f, Theme.Surface2);
         Draw.StrokeRound(g, new RectangleF(180.5f, 768.5f, 53f, 31f), 9f, Theme.Border);
 
-        Draw.Text(g, "Changing stream settings restarts capture; paired devices reconnect automatically.", Theme.Small, Theme.Dim, 40, 814);
+        var encLine = s != null
+            ? $"Encoder: {s.ActiveEncoderName} · Capture: {s.CaptureBackendName} · skipped {s.FramesSkippedUnchanged} idle"
+            : "Changing stream settings restarts capture; paired devices reconnect automatically.";
+        Draw.TextIn(g, encLine, Theme.Small, Theme.Dim, new Rectangle(40, 814, 482, 18),
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
     }
 
     private void PaintFooter(Graphics g)

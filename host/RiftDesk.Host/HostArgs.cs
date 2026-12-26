@@ -18,6 +18,7 @@ internal sealed class HostArgs
     public bool NoInput { get; private set; }
     public bool Audio { get; private set; } = true;
     public bool Clipboard { get; private set; } = true;
+    public bool H264 { get; private set; } = true;
     public bool Tailscale { get; private set; }
     public bool NoTailscale { get; private set; }
     public int TailscaleHttpsPort { get; private set; } = RiftDeskOptions.DefaultTailscaleHttpsPort;
@@ -32,7 +33,7 @@ internal sealed class HostArgs
 
     public string HelpText =>
         """
-        RiftDesk.Host 0.2.4 — Windows host for RiftDesk (remote play for your PC)
+        RiftDesk.Host 0.3.0 — Windows host for RiftDesk (remote play for your PC)
 
         Usage: RiftDesk.Host.exe [options]
           (no --headless)         start the dark control panel (WinForms UI)
@@ -42,8 +43,9 @@ internal sealed class HostArgs
           --pin <6 digits>        fixed dev/QA PIN (never rotates or expires); omit for a rotating PIN
           --webroot <dir>         directory containing index.html + assets
           --data-dir <dir>        state/log directory; default %LOCALAPPDATA%\RiftDesk
-          --fps <2-60>            capture rate target, default 60 (actual fps depends on GDI capture/JPEG encode speed)
+          --fps <2-60>            capture rate target, default 60 (actual fps depends on capture/encoder speed)
           --quality <20-95>       JPEG quality, default 60
+          --no-h264               disable Media Foundation H.264 encoder (JPEG only)
           --display <index>       display index to capture, default 0
           --no-input              start with remote keyboard/mouse disabled
           --no-audio              do not share system audio (WASAPI loopback)
@@ -97,6 +99,8 @@ internal sealed class HostArgs
                 case "--audio": a.Audio = true; break;
                 case "--no-clipboard": a.Clipboard = false; break;
                 case "--clipboard": a.Clipboard = true; break;
+                case "--no-h264": a.H264 = false; break;
+                case "--h264": a.H264 = true; break;
                 case "--tailscale": a.Tailscale = true; break;
                 case "--no-tailscale": a.NoTailscale = true; break;
                 case "--tailscale-https-port":
@@ -173,6 +177,7 @@ internal sealed class HostArgs
             DataDirectory = ResolveDataDir(DataDir),
             Fps = Fps,
             JpegQuality = Quality,
+            EnableH264 = H264,
             DisplayIndex = Display,
             InputEnabled = !NoInput,
             AudioEnabled = Audio,

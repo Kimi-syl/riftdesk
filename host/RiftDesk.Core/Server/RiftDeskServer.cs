@@ -42,6 +42,9 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private const int WsClosePolicy = 1008;
     private const int AudioChunkMs = 20;
     private const int AudioQueueDepth = 8;
+    private const int JpegInFlightWindow = 2;
+    private const int H264QueueDepth = 8;
+    private const int H264MaxConsecutiveFailures = 3;
     /// <summary>Maximum clipboard text length exchanged with clients (characters).</summary>
     public const int MaxClipboardChars = 8192;
 
@@ -92,6 +95,15 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private int _audioCapturing;
     private readonly IScreenSource _screen;
     private readonly bool _ownsScreen;
+    private readonly Func<bool, IH264Encoder>? _h264Factory;
+    private readonly object _encoderGate = new();
+    private IH264Encoder? _h264Encoder;
+    private bool _h264HardwareFailed;
+    private bool _h264Disabled;
+    private int _h264ConsecutiveFailures;
+    private bool _h264Available;
+    private string _activeEncoderName = "GDI JPEG";
+    private bool _activeEncoderHardware;
     private readonly CancellationTokenSource _cts = new();
     private readonly object _stopGate = new();
     private readonly object _clientGate = new();
@@ -109,24 +121,44 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private string? _lastCaptureError;
     private long _captureErrorCount;
     private long _framesCaptured;
+    private long _framesSkippedUnchanged;
     private int _streamError; // 0 = capture healthy, 1 = capture failing (broadcast as {"type":"stream"})
     private string? _streamErrorMessage;
     private bool _timerResolutionRaised;
+    private int _forceCaptureFrame = 1;
 
-    // Shared latest frame (captured once per tick, fanned out to every connection).
+    // Shared latest JPEG frame (captured once per tick, fanned out to JPEG clients).
     private readonly object _frameGate = new();
     private byte[]? _frameBytes;
+    private int _frameWidth;
+    private int _frameHeight;
     private long _frameGeneration;
     private TaskCompletionSource _frameSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _captureWake = new(0, 1);
 
-    private RiftDeskServer(RiftDeskOptions options, PairingService pairing, InputArbiter arbiter, IScreenSource screen, bool ownsScreen, string webRoot, ITailscaleCli? tailscaleCli, Func<IAudioSource>? audioSourceFactory, IClipboard? clipboard)
+    private sealed record H264Packet(byte[] Data, int Width, int Height, bool IsKeyframe, bool IsReset, uint TimestampMs, long Generation);
+
+    private RiftDeskServer(
+        RiftDeskOptions options,
+        PairingService pairing,
+        InputArbiter arbiter,
+        IScreenSource screen,
+        bool ownsScreen,
+        string webRoot,
+        ITailscaleCli? tailscaleCli,
+        Func<IAudioSource>? audioSourceFactory,
+        IClipboard? clipboard,
+        Func<bool, IH264Encoder>? h264EncoderFactory,
+        bool h264Available)
     {
         _options = options;
         _pairing = pairing;
         _arbiter = arbiter;
         _screen = screen;
         _ownsScreen = ownsScreen;
+        _h264Factory = h264EncoderFactory;
+        _h264Available = h264Available;
+        _activeEncoderName = screen is IRawScreenSource raw ? $"{raw.CaptureBackendName} · JPEG" : "JPEG";
         _webRoot = webRoot;
         _bindAddress = RiftDeskOptions.ParseBindAddress(options.BindAddress);
         _tailscale = new TailscaleIntegration(options.TailscaleEnabled, options.TailscaleHttpsPort, options.TailscaleExecutablePath, tailscaleCli);
@@ -173,8 +205,12 @@ public sealed class RiftDeskServer : IAsyncDisposable
     public event Action<long>? FrameCaptured;
 
     public long FramesCaptured => Interlocked.Read(ref _framesCaptured);
+    public long FramesSkippedUnchanged => Interlocked.Read(ref _framesSkippedUnchanged);
     public long CaptureErrorCount => Interlocked.Read(ref _captureErrorCount);
     public string? LastCaptureError => Volatile.Read(ref _lastCaptureError);
+    public bool H264Available => Volatile.Read(ref _h264Available) && !Volatile.Read(ref _h264Disabled);
+    public string ActiveEncoderName => Volatile.Read(ref _activeEncoderName);
+    public string CaptureBackendName => _screen is IRawScreenSource raw ? raw.CaptureBackendName : _screen.GetType().Name;
 
     public IReadOnlyList<ClientInfo> Clients
     {
@@ -254,7 +290,8 @@ public sealed class RiftDeskServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// Starts the host. Uses <see cref="WindowsInputSink"/> and <see cref="GdiScreenSource"/> unless fakes are injected.
+    /// Starts the host. Uses <see cref="HybridScreenSource"/> (DXGI with GDI fallback) and
+    /// <see cref="MediaFoundationH264Encoder"/> (HW preferred, SW fallback) unless fakes are injected.
     /// </summary>
     public static async Task<RiftDeskServer> StartAsync(
         RiftDeskOptions options,
@@ -263,7 +300,8 @@ public sealed class RiftDeskServer : IAsyncDisposable
         CancellationToken ct = default,
         ITailscaleCli? tailscaleCli = null,
         Func<IAudioSource>? audioSourceFactory = null,
-        IClipboard? clipboard = null)
+        IClipboard? clipboard = null,
+        Func<bool, IH264Encoder>? h264EncoderFactory = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         var normalized = options.Normalize();
@@ -280,7 +318,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
         {
             try
             {
-                screenSource = new GdiScreenSource(normalized.DisplayIndex);
+                screenSource = new HybridScreenSource(normalized.DisplayIndex);
                 ownsScreen = true;
             }
             catch (Exception ex)
@@ -290,11 +328,26 @@ public sealed class RiftDeskServer : IAsyncDisposable
             }
         }
 
+        Func<bool, IH264Encoder>? effectiveH264Factory = h264EncoderFactory;
+        bool h264Available = false;
+        if (normalized.EnableH264 && screenSource is IRawScreenSource)
+        {
+            if (effectiveH264Factory != null)
+            {
+                h264Available = true;
+            }
+            else
+            {
+                effectiveH264Factory = allowHw => new MediaFoundationH264Encoder(allowHw);
+                h264Available = MediaFoundationH264Encoder.IsAvailable(preferHardware: true);
+            }
+        }
+
         var sink = input ?? new WindowsInputSink(normalized.DisplayIndex);
         var arbiter = new InputArbiter(sink, normalized.InputEnabled);
         var webRoot = Path.GetFullPath(normalized.WebRoot ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"));
 
-        var server = new RiftDeskServer(normalized, pairing, arbiter, screenSource, ownsScreen, webRoot, tailscaleCli, audioSourceFactory, clipboard);
+        var server = new RiftDeskServer(normalized, pairing, arbiter, screenSource, ownsScreen, webRoot, tailscaleCli, audioSourceFactory, clipboard, effectiveH264Factory, h264Available);
         try
         {
             await server.StartCoreAsync(ct).ConfigureAwait(false);
@@ -513,6 +566,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
         }
         DisposeAudioSource(audioToDispose);
         try { await _tailscale.StopAsync().ConfigureAwait(false); } catch { }
+        DisposeH264Encoder();
         if (_ownsScreen) { try { _screen.Dispose(); } catch { } }
         try { _pairing.Changed -= OnPairingChanged; } catch { }
         try { _arbiter.EnabledChanged -= OnInputEnabledChanged; } catch { }
@@ -959,7 +1013,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
 
         var id = "c-" + Interlocked.Increment(ref _nextClientNumber).ToString(System.Globalization.CultureInfo.InvariantCulture);
         var remote = NormalizeRemoteIp(ctx.Connection.RemoteIpAddress) ?? "unknown";
-        var conn = new Connection(id, device.Id, device.ClientName, remote, socket);
+        var conn = new Connection(id, device.Id, device.ClientName, remote, socket, StreamSettings.DefaultJpeg(_options.Fps, _options.JpegQuality));
         AddClient(conn);
         try
         {
@@ -980,6 +1034,7 @@ public sealed class RiftDeskServer : IAsyncDisposable
     {
         lock (_clientGate) _clients[conn.Id] = conn;
         Volatile.Write(ref _clientCount, _clients.Count);
+        Interlocked.Exchange(ref _forceCaptureFrame, 1);
         try { _captureWake.Release(); } catch (SemaphoreFullException) { }
         try { ClientsChanged?.Invoke(); } catch { }
     }
@@ -1007,13 +1062,22 @@ public sealed class RiftDeskServer : IAsyncDisposable
         var size = _screen.DisplaySize;
         try
         {
+            var codecs = H264Available ? new[] { "h264", "jpeg" } : new[] { "jpeg" };
             var welcome = JsonSerializer.Serialize(new
             {
                 type = "welcome",
                 hostName = _options.HostName,
                 version = RiftDeskOptions.ProductVersion,
                 display = new { width = size.Width, height = size.Height },
-                stream = new { fps = _options.Fps, quality = _options.JpegQuality },
+                stream = new
+                {
+                    fps = _options.Fps,
+                    quality = _options.JpegQuality,
+                    codecs,
+                    activeCodec = conn.ActiveCodec,
+                    encoder = ActiveEncoderName,
+                    captureBackend = CaptureBackendName,
+                },
                 inputEnabled = _arbiter.Enabled,
                 audio = AudioEnabled,
                 clipboard = ClipboardEnabled,
@@ -1187,6 +1251,18 @@ public sealed class RiftDeskServer : IAsyncDisposable
                         var previous = Interlocked.Exchange(ref conn.AckSignal, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
                         previous.TrySetResult();
                     }
+                    return null;
+                }
+                case "streamConfig":
+                {
+                    await HandleStreamConfigAsync(conn, root, ct).ConfigureAwait(false);
+                    return null;
+                }
+                case "requestKeyframe":
+                {
+                    conn.RequestKeyframe();
+                    Interlocked.Exchange(ref _forceCaptureFrame, 1);
+                    try { _captureWake.Release(); } catch (SemaphoreFullException) { }
                     return null;
                 }
                 case "key":
@@ -1779,19 +1855,53 @@ public sealed class RiftDeskServer : IAsyncDisposable
     private async Task FrameLoopAsync(Connection conn, CancellationToken ct)
     {
         uint seq = 0;
-        long lastGeneration = 0;
+        long lastJpegGeneration = 0;
         while (!ct.IsCancellationRequested)
         {
-            long generation;
+            if (string.Equals(conn.ActiveCodec, "h264", StringComparison.Ordinal))
+            {
+                H264Packet? packet;
+                try
+                {
+                    packet = await conn.WaitNextH264Async(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { return; }
+
+                if (packet == null) continue; // switched back to JPEG or woken by config change
+
+                if (conn.WaitForKeyframe && !packet.IsKeyframe)
+                {
+                    conn.RequestKeyframe();
+                    Interlocked.Exchange(ref _forceCaptureFrame, 1);
+                    try { _captureWake.Release(); } catch (SemaphoreFullException) { }
+                    continue;
+                }
+                conn.WaitForKeyframe = false;
+
+                seq = unchecked(seq + 1);
+                byte flags = 0;
+                if (packet.IsKeyframe) flags |= FrameProtocol.H264FlagKeyframe;
+                if (packet.IsReset) flags |= FrameProtocol.H264FlagReset;
+                var h264Frame = FrameProtocol.BuildH264Frame(seq, packet.Width, packet.Height, flags, packet.TimestampMs, packet.Data);
+                if (!await SendAsync(conn, h264Frame, WebSocketMessageType.Binary, ct).ConfigureAwait(false)) return;
+                Interlocked.Increment(ref conn.FramesSent);
+                continue;
+            }
+
+            long generation = 0;
             byte[]? jpeg = null;
-            while (true)
+            int width = 0;
+            int height = 0;
+            while (!ct.IsCancellationRequested && !string.Equals(conn.ActiveCodec, "h264", StringComparison.Ordinal))
             {
                 lock (_frameGate)
                 {
-                    if (_frameGeneration > lastGeneration && _frameBytes != null)
+                    if (_frameGeneration > lastJpegGeneration && _frameBytes != null)
                     {
                         generation = _frameGeneration;
                         jpeg = _frameBytes;
+                        width = _frameWidth;
+                        height = _frameHeight;
                     }
                     else generation = 0;
                 }
@@ -1800,31 +1910,40 @@ public sealed class RiftDeskServer : IAsyncDisposable
                 var signal = Volatile.Read(ref _frameSignal);
                 lock (_frameGate)
                 {
-                    if (_frameGeneration > lastGeneration && _frameBytes != null) continue; // frame arrived before we waited
+                    if (_frameGeneration > lastJpegGeneration && _frameBytes != null) continue;
                 }
                 try { await signal.Task.WaitAsync(ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) { return; }
                 catch (TimeoutException) { return; }
             }
 
-            lastGeneration = generation;
+            if (jpeg == null || string.Equals(conn.ActiveCodec, "h264", StringComparison.Ordinal)) continue;
+
+            lastJpegGeneration = generation;
             seq = unchecked(seq + 1);
-            // Re-read the display size each frame so RDP/display resizes are reflected in the header immediately.
-            var size = _screen.DisplaySize;
-            var frame = FrameProtocol.BuildFrame(seq, size.Width, size.Height, jpeg);
+            if (width <= 0 || height <= 0)
+            {
+                var size = _screen.DisplaySize;
+                width = size.Width;
+                height = size.Height;
+            }
+            var frame = FrameProtocol.BuildFrame(seq, width, height, jpeg);
             if (!await SendAsync(conn, frame, WebSocketMessageType.Binary, ct).ConfigureAwait(false)) return;
             Interlocked.Increment(ref conn.FramesSent);
-            await WaitForAckAsync(conn, seq, ct).ConfigureAwait(false);
+            // Pipeline up to JpegInFlightWindow frames so Wi-Fi/Tailscale RTT never caps FPS to 1000/RTT.
+            await WaitForAckWindowAsync(conn, seq, JpegInFlightWindow, ct).ConfigureAwait(false);
         }
     }
 
-    private async Task WaitForAckAsync(Connection conn, uint seq, CancellationToken ct)
+    private async Task WaitForAckWindowAsync(Connection conn, uint seq, int window, CancellationToken ct)
     {
+        long minAck = (long)seq - (window - 1);
+        if (minAck <= 0) return;
         long deadline = Environment.TickCount64 + (long)_options.AckTimeout.TotalMilliseconds;
-        while (!ct.IsCancellationRequested && Volatile.Read(ref conn.AckedSeq) < seq)
+        while (!ct.IsCancellationRequested && Volatile.Read(ref conn.AckedSeq) < minAck)
         {
             int remaining = (int)(deadline - Environment.TickCount64);
-            if (remaining <= 0) return; // no ack in time: send the next frame anyway (~1 fps for non-acking clients)
+            if (remaining <= 0) return;
             var signal = Volatile.Read(ref conn.AckSignal);
             try { await signal.Task.WaitAsync(TimeSpan.FromMilliseconds(remaining), ct).ConfigureAwait(false); }
             catch (TimeoutException) { return; }
@@ -1832,24 +1951,331 @@ public sealed class RiftDeskServer : IAsyncDisposable
         }
     }
 
+    // ------------------------------------------------------------------ stream negotiation + encoder lifecycle
+
+    private async Task HandleStreamConfigAsync(Connection conn, JsonElement root, CancellationToken ct)
+    {
+        var current = conn.DesiredStream;
+        var preset = root.TryGetProperty("preset", out var pEl) && pEl.ValueKind == JsonValueKind.String
+            ? StreamSettings.ParsePreset(pEl.GetString())
+            : current.Preset;
+        var defaults = StreamSettings.ForPreset(preset, current.Codec);
+
+        var codec = root.TryGetProperty("codec", out var cEl) && cEl.ValueKind == JsonValueKind.String
+            ? StreamSettings.ParseCodec(cEl.GetString())
+            : current.Codec;
+        int fps = TryGetNumber(root, "fps", out var fpsVal) ? (int)Math.Round(fpsVal) : (root.TryGetProperty("preset", out _) ? defaults.Fps : current.Fps);
+        int bitrateKbps = TryGetNumber(root, "bitrateKbps", out var brVal) ? (int)Math.Round(brVal) : (root.TryGetProperty("preset", out _) ? defaults.BitrateKbps : current.BitrateKbps);
+        int quality = TryGetNumber(root, "quality", out var qVal) ? (int)Math.Round(qVal) : (root.TryGetProperty("preset", out _) ? defaults.JpegQuality : current.JpegQuality);
+        int maxW = TryGetNumber(root, "maxWidth", out var wVal) ? (int)Math.Round(wVal) : (root.TryGetProperty("preset", out _) ? defaults.MaxWidth : current.MaxWidth);
+        int maxH = TryGetNumber(root, "maxHeight", out var hVal) ? (int)Math.Round(hVal) : (root.TryGetProperty("preset", out _) ? defaults.MaxHeight : current.MaxHeight);
+
+        var updated = new StreamSettings(codec, preset, fps, bitrateKbps, quality, maxW, maxH).Normalize(_options.Fps);
+        conn.DesiredStream = updated;
+
+        string targetCodec = (updated.Codec is VideoCodec.Auto or VideoCodec.H264) && H264Available ? "h264" : "jpeg";
+        bool codecChanged = !string.Equals(conn.ActiveCodec, targetCodec, StringComparison.Ordinal);
+        conn.SetActiveCodec(targetCodec);
+        if (targetCodec == "h264") conn.RequestKeyframe();
+        if (codecChanged)
+        {
+            // Wake both JPEG and H.264 waiters so FrameLoopAsync switches codec immediately.
+            var prev = Interlocked.Exchange(ref _frameSignal, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            prev.TrySetResult();
+            conn.WakeH264Waiter();
+        }
+
+        Interlocked.Exchange(ref _forceCaptureFrame, 1);
+        try { _captureWake.Release(); } catch (SemaphoreFullException) { }
+
+        var display = _screen.DisplaySize;
+        var (targetW, targetH) = StreamScaling.ComputeTargetSize(display.Width, display.Height, updated.MaxWidth, updated.MaxHeight, requireEven: targetCodec == "h264");
+        await SendStreamCodecAsync(conn, targetCodec, targetW, targetH, updated, ct).ConfigureAwait(false);
+    }
+
+    private async Task SendStreamCodecAsync(Connection conn, string codec, int width, int height, StreamSettings settings, CancellationToken ct)
+    {
+        bool isH264 = string.Equals(codec, "h264", StringComparison.Ordinal);
+        var encoder = isH264 ? ActiveEncoderName : $"{CaptureBackendName} · JPEG";
+        bool hardware = isH264 && Volatile.Read(ref _activeEncoderHardware);
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            type = "streamCodec",
+            codec,
+            encoder,
+            width,
+            height,
+            fps = settings.Fps,
+            bitrateKbps = settings.BitrateKbps,
+            quality = settings.JpegQuality,
+            hardware,
+        }, JsonOpts);
+        await SendAsync(conn, payload, WebSocketMessageType.Text, ct).ConfigureAwait(false);
+    }
+
+    private void NotifyH264ClientsEncoderChanged(int width, int height)
+    {
+        foreach (var c in SnapshotClients())
+        {
+            if (!string.Equals(c.ActiveCodec, "h264", StringComparison.Ordinal)) continue;
+            _ = SendStreamCodecAsync(c, "h264", width, height, c.DesiredStream, CancellationToken.None);
+        }
+    }
+
+    private IH264Encoder? EnsureH264Encoder(int width, int height, int fps, int bitrateKbps, out bool encoderChanged)
+    {
+        encoderChanged = false;
+        if (Volatile.Read(ref _h264Disabled) || _h264Factory == null) return null;
+        lock (_encoderGate)
+        {
+            if (_h264Encoder != null)
+            {
+                bool sizeChanged = _h264Encoder.Width != (width & ~1) || _h264Encoder.Height != (height & ~1);
+                _h264Encoder.Configure(width, height, fps, bitrateKbps);
+                _activeEncoderName = _h264Encoder.Name;
+                Volatile.Write(ref _activeEncoderHardware, _h264Encoder.IsHardware);
+                encoderChanged = sizeChanged;
+                return _h264Encoder;
+            }
+
+            // Try hardware MFT first, then fall back to software H.264 MFT before giving up to JPEG.
+            bool[] attempts = _h264HardwareFailed ? new[] { false } : new[] { true, false };
+            foreach (bool allowHw in attempts)
+            {
+                IH264Encoder? candidate = null;
+                try
+                {
+                    candidate = _h264Factory(allowHw);
+                    candidate.Configure(width, height, fps, bitrateKbps);
+                    _h264Encoder = candidate;
+                    _activeEncoderName = candidate.Name;
+                    Volatile.Write(ref _activeEncoderHardware, candidate.IsHardware);
+                    encoderChanged = true;
+                    return candidate;
+                }
+                catch
+                {
+                    try { candidate?.Dispose(); } catch { }
+                    if (allowHw) _h264HardwareFailed = true;
+                }
+            }
+
+            Volatile.Write(ref _h264Disabled, true);
+            Volatile.Write(ref _h264Available, false);
+            Volatile.Write(ref _activeEncoderHardware, false);
+            _activeEncoderName = $"{CaptureBackendName} · JPEG";
+            return null;
+        }
+    }
+
+    private void FallbackClientsFromH264ToJpeg()
+    {
+        var clients = SnapshotClients();
+        var display = _screen.DisplaySize;
+        foreach (var c in clients)
+        {
+            if (!string.Equals(c.ActiveCodec, "h264", StringComparison.Ordinal)) continue;
+            c.SetActiveCodec("jpeg");
+            var (w, h) = StreamScaling.ComputeTargetSize(display.Width, display.Height, c.DesiredStream.MaxWidth, c.DesiredStream.MaxHeight, requireEven: false);
+            _ = SendStreamCodecAsync(c, "jpeg", w, h, c.DesiredStream, CancellationToken.None);
+        }
+        var prev = Interlocked.Exchange(ref _frameSignal, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        prev.TrySetResult();
+        Interlocked.Exchange(ref _forceCaptureFrame, 1);
+    }
+
+    private void DisposeH264Encoder()
+    {
+        lock (_encoderGate)
+        {
+            try { _h264Encoder?.Dispose(); } catch { }
+            _h264Encoder = null;
+        }
+    }
+
     // ------------------------------------------------------------------ capture pump + watchdog
 
     private async Task PumpLoopAsync(CancellationToken ct)
     {
-        var interval = TimeSpan.FromMilliseconds(1000.0 / _options.Fps);
+        long h264Generation = 0;
+        var rawSource = _screen as IRawScreenSource;
         while (!ct.IsCancellationRequested)
         {
-            if (Volatile.Read(ref _clientCount) == 0)
+            var clients = SnapshotClients();
+            if (clients.Count == 0)
             {
                 try { await _captureWake.WaitAsync(ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) { break; }
                 continue;
             }
 
+            bool anyH264 = false;
+            bool anyJpeg = false;
+            bool anyNeedsKeyframe = false;
+            int targetFps = 2;
+            int jpegQuality = 20;
+            int bitrateKbps = StreamSettings.MinBitrateKbps;
+            int maxW = -1;
+            int maxH = -1;
+
+            foreach (var c in clients)
+            {
+                var s = c.DesiredStream;
+                if (s.Fps > targetFps) targetFps = s.Fps;
+                if (string.Equals(c.ActiveCodec, "h264", StringComparison.Ordinal))
+                {
+                    anyH264 = true;
+                    if (c.NeedsKeyframe) anyNeedsKeyframe = true;
+                    if (s.BitrateKbps > bitrateKbps) bitrateKbps = s.BitrateKbps;
+                }
+                else
+                {
+                    anyJpeg = true;
+                    if (s.JpegQuality > jpegQuality) jpegQuality = s.JpegQuality;
+                }
+                // 0 means native resolution, which wins over any explicit cap.
+                if (s.MaxWidth == 0 || maxW == 0) maxW = 0;
+                else if (s.MaxWidth > maxW) maxW = s.MaxWidth;
+                if (s.MaxHeight == 0 || maxH == 0) maxH = 0;
+                else if (s.MaxHeight > maxH) maxH = s.MaxHeight;
+            }
+            if (maxW < 0) maxW = 0;
+            if (maxH < 0) maxH = 0;
+            targetFps = Math.Clamp(targetFps, 2, _options.Fps);
+            jpegQuality = Math.Clamp(jpegQuality, StreamSettings.MinJpegQuality, StreamSettings.MaxJpegQuality);
+            bitrateKbps = Math.Clamp(bitrateKbps, StreamSettings.MinBitrateKbps, StreamSettings.MaxBitrateKbps);
+            var interval = TimeSpan.FromMilliseconds(1000.0 / targetFps);
+
             var started = Stopwatch.GetTimestamp();
-            byte[]? jpeg = null;
+            bool forceFrame = Interlocked.Exchange(ref _forceCaptureFrame, 0) != 0 || anyNeedsKeyframe;
             string? captureError = null;
-            try { jpeg = _screen.CaptureJpeg(_options.JpegQuality); }
+
+            try
+            {
+                if (rawSource != null)
+                {
+                    var raw = rawSource.CaptureRaw(maxW, maxH, requireEven: anyH264, forceChanged: forceFrame);
+
+                    if (Volatile.Read(ref _streamError) == 1)
+                    {
+                        Volatile.Write(ref _lastCaptureError, null);
+                        _streamErrorMessage = null;
+                        if (Interlocked.Exchange(ref _streamError, 0) == 1)
+                            BroadcastStreamStatus(true, null);
+                    }
+
+                    if (!raw.Changed && !forceFrame)
+                    {
+                        Interlocked.Increment(ref _framesSkippedUnchanged);
+                    }
+                    else
+                    {
+                        bool produced = false;
+
+                        if (anyH264)
+                        {
+                            try
+                            {
+                                var encoder = EnsureH264Encoder(raw.Width, raw.Height, targetFps, bitrateKbps, out bool encoderChanged);
+                                if (encoder == null)
+                                {
+                                    FallbackClientsFromH264ToJpeg();
+                                    anyJpeg = true;
+                                }
+                                else
+                                {
+                                    if (encoderChanged) NotifyH264ClientsEncoderChanged(encoder.Width, encoder.Height);
+                                    if (encoder.Encode(raw.Buffer, raw.Stride, raw.Width, raw.Height, raw.TimestampMs, anyNeedsKeyframe, out var encoded))
+                                {
+                                    _h264ConsecutiveFailures = 0;
+                                    var gen = ++h264Generation;
+                                    var packet = new H264Packet(encoded.Data, encoder.Width, encoder.Height, encoded.IsKeyframe, encoded.IsReset, encoded.TimestampMs, gen);
+                                    foreach (var c in clients)
+                                    {
+                                        if (!string.Equals(c.ActiveCodec, "h264", StringComparison.Ordinal)) continue;
+                                        if (encoded.IsKeyframe) c.ClearNeedsKeyframe();
+                                        c.EnqueueH264(packet);
+                                    }
+                                    produced = true;
+                                    }
+                                }
+                            }
+                            catch
+                            {
+                                _h264ConsecutiveFailures++;
+                                // If HW encoder fails at runtime, dispose it so next attempt falls back to SW H.264.
+                                if (!_h264HardwareFailed && Volatile.Read(ref _activeEncoderHardware))
+                                {
+                                    _h264HardwareFailed = true;
+                                    DisposeH264Encoder();
+                                    Interlocked.Exchange(ref _forceCaptureFrame, 1);
+                                }
+                                else if (_h264ConsecutiveFailures >= H264MaxConsecutiveFailures)
+                                {
+                                    DisposeH264Encoder();
+                                    Volatile.Write(ref _h264Disabled, true);
+                                    Volatile.Write(ref _h264Available, false);
+                                    Volatile.Write(ref _activeEncoderHardware, false);
+                                    _activeEncoderName = $"{CaptureBackendName} · JPEG";
+                                    FallbackClientsFromH264ToJpeg();
+                                    anyJpeg = true;
+                                }
+                            }
+                        }
+
+                        if (anyJpeg)
+                        {
+                            var jpeg = rawSource.EncodeJpeg(raw, jpegQuality);
+                            if (jpeg.Length > 0)
+                            {
+                                lock (_frameGate)
+                                {
+                                    _frameBytes = jpeg;
+                                    _frameWidth = raw.Width;
+                                    _frameHeight = raw.Height;
+                                    _frameGeneration++;
+                                }
+                                var previous = Interlocked.Exchange(ref _frameSignal, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                                previous.TrySetResult();
+                                produced = true;
+                            }
+                        }
+
+                        if (produced)
+                        {
+                            var captured = Interlocked.Increment(ref _framesCaptured);
+                            try { FrameCaptured?.Invoke(captured); } catch { }
+                        }
+                    }
+                }
+                else
+                {
+                    // Legacy IScreenSource path (unit test fakes).
+                    var jpeg = _screen.CaptureJpeg(jpegQuality);
+                    if (Volatile.Read(ref _streamError) == 1)
+                    {
+                        Volatile.Write(ref _lastCaptureError, null);
+                        _streamErrorMessage = null;
+                        if (Interlocked.Exchange(ref _streamError, 0) == 1)
+                            BroadcastStreamStatus(true, null);
+                    }
+                    if (jpeg != null && jpeg.Length > 0)
+                    {
+                        var size = _screen.DisplaySize;
+                        lock (_frameGate)
+                        {
+                            _frameBytes = jpeg;
+                            _frameWidth = size.Width;
+                            _frameHeight = size.Height;
+                            _frameGeneration++;
+                        }
+                        var previous = Interlocked.Exchange(ref _frameSignal, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                        previous.TrySetResult();
+                        var captured = Interlocked.Increment(ref _framesCaptured);
+                        try { FrameCaptured?.Invoke(captured); } catch { }
+                    }
+                }
+            }
             catch (Exception ex)
             {
                 Interlocked.Increment(ref _captureErrorCount);
@@ -1862,26 +2288,6 @@ public sealed class RiftDeskServer : IAsyncDisposable
                 _streamErrorMessage = captureError;
                 if (Interlocked.Exchange(ref _streamError, 1) == 0)
                     BroadcastStreamStatus(false, captureError);
-            }
-            else
-            {
-                Volatile.Write(ref _lastCaptureError, null);
-                _streamErrorMessage = null;
-                if (Interlocked.Exchange(ref _streamError, 0) == 1)
-                    BroadcastStreamStatus(true, null);
-            }
-
-            if (jpeg != null && jpeg.Length > 0)
-            {
-                lock (_frameGate)
-                {
-                    _frameBytes = jpeg;
-                    _frameGeneration++;
-                }
-                var previous = Interlocked.Exchange(ref _frameSignal, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
-                previous.TrySetResult();
-                var captured = Interlocked.Increment(ref _framesCaptured);
-                try { FrameCaptured?.Invoke(captured); } catch { }
             }
 
             var elapsed = Stopwatch.GetElapsedTime(started);
@@ -2003,13 +2409,20 @@ public sealed class RiftDeskServer : IAsyncDisposable
 
     private sealed class Connection
     {
-        public Connection(string id, string deviceId, string clientName, string remoteAddress, WebSocket socket)
+        private readonly object _h264Gate = new();
+        private readonly Queue<H264Packet> _h264Queue = new(H264QueueDepth);
+        private TaskCompletionSource _h264Signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _needsKeyframe = 1;
+        private string _activeCodec = "jpeg";
+
+        public Connection(string id, string deviceId, string clientName, string remoteAddress, WebSocket socket, StreamSettings initialStream)
         {
             Id = id;
             DeviceId = deviceId;
             ClientName = clientName;
             RemoteAddress = remoteAddress;
             Socket = socket;
+            DesiredStream = initialStream;
             ConnectedAt = DateTimeOffset.UtcNow;
             LastMessageTick = Environment.TickCount64;
         }
@@ -2022,11 +2435,80 @@ public sealed class RiftDeskServer : IAsyncDisposable
         public DateTimeOffset ConnectedAt { get; }
         public SemaphoreSlim SendLock { get; } = new(1, 1);
         public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public StreamSettings DesiredStream;
         public long LastMessageTick;
         public long AckedSeq;
         public TaskCompletionSource AckSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int CloseRequested;
         public long FramesSent;
+        public bool WaitForKeyframe = true;
+
+        public string ActiveCodec => Volatile.Read(ref _activeCodec);
+        public bool NeedsKeyframe => Volatile.Read(ref _needsKeyframe) != 0;
+
+        public void SetActiveCodec(string codec)
+        {
+            Volatile.Write(ref _activeCodec, codec);
+            lock (_h264Gate) _h264Queue.Clear();
+            if (codec == "h264")
+            {
+                WaitForKeyframe = true;
+                RequestKeyframe();
+            }
+            WakeH264Waiter();
+        }
+
+        public void RequestKeyframe() => Volatile.Write(ref _needsKeyframe, 1);
+        public void ClearNeedsKeyframe() => Volatile.Write(ref _needsKeyframe, 0);
+
+        public void EnqueueH264(H264Packet packet)
+        {
+            TaskCompletionSource prev;
+            lock (_h264Gate)
+            {
+                if (_h264Queue.Count >= H264QueueDepth)
+                {
+                    // Slow client fell behind: drop queue and jump cleanly to the next IDR keyframe (zero corruption, zero latency spiral).
+                    _h264Queue.Clear();
+                    if (!packet.IsKeyframe)
+                    {
+                        WaitForKeyframe = true;
+                        RequestKeyframe();
+                        return;
+                    }
+                }
+                _h264Queue.Enqueue(packet);
+                prev = _h264Signal;
+                _h264Signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+            prev.TrySetResult();
+        }
+
+        public async Task<H264Packet?> WaitNextH264Async(CancellationToken ct)
+        {
+            while (!ct.IsCancellationRequested && string.Equals(ActiveCodec, "h264", StringComparison.Ordinal))
+            {
+                TaskCompletionSource sig;
+                lock (_h264Gate)
+                {
+                    if (_h264Queue.Count > 0) return _h264Queue.Dequeue();
+                    sig = _h264Signal;
+                }
+                await sig.Task.WaitAsync(ct).ConfigureAwait(false);
+            }
+            return null;
+        }
+
+        public void WakeH264Waiter()
+        {
+            TaskCompletionSource prev;
+            lock (_h264Gate)
+            {
+                prev = _h264Signal;
+                _h264Signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+            prev.TrySetResult();
+        }
 
         public void Abort()
         {

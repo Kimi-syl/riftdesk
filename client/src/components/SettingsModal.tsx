@@ -12,6 +12,7 @@ import {
   Keyboard,
   Layers,
   LifeBuoy,
+  MonitorPlay,
   MousePointerClick,
   Send,
   Smartphone,
@@ -23,11 +24,15 @@ import { Modal } from './Modal';
 import { useLayouts, usePrefs } from '../lib/hooks';
 import {
   DEFAULT_SENSITIVITY,
+  MAX_BITRATE_MBPS,
+  MAX_JPEG_QUALITY,
   MAX_SENSITIVITY,
+  MIN_BITRATE_MBPS,
+  MIN_JPEG_QUALITY,
   MIN_SENSITIVITY,
 } from '../lib/prefs';
 import { MAX_OPACITY, MIN_OPACITY } from '../lib/layouts';
-import { MAX_CLIPBOARD_CHARS } from '../lib/protocol';
+import { MAX_CLIPBOARD_CHARS, type StreamCodecMessage } from '../lib/protocol';
 import { canReadDeviceClipboard, readDeviceClipboardText } from '../lib/clipboard';
 
 export interface SettingsModalProps {
@@ -41,6 +46,14 @@ export interface SettingsModalProps {
   onGetPcClipboard: () => void;
   /** Send text to the host clipboard. */
   onSendClipboard: (text: string) => void;
+  /** Codecs advertised by the host (e.g. ['h264', 'jpeg']). */
+  hostCodecs?: string[];
+  /** Whether this browser/WebView supports WebCodecs H.264 decoding. */
+  h264Supported?: boolean;
+  /** Active encoder/resolution reported by the host. */
+  activeCodecInfo?: StreamCodecMessage | null;
+  liveBitrateMbps?: number;
+  liveDecodeMs?: number;
 }
 
 function ToggleRow({
@@ -92,13 +105,24 @@ export function SettingsModal({
   clipboardEnabled,
   onGetPcClipboard,
   onSendClipboard,
+  hostCodecs = ['jpeg'],
+  h264Supported = false,
+  activeCodecInfo = null,
+  liveBitrateMbps = 0,
+  liveDecodeMs = 0,
 }: SettingsModalProps) {
   const { store, prefs } = usePrefs();
   const { store: layoutStore, layout } = useLayouts();
   const sensId = useId();
   const opacityId = useId();
   const volumeId = useId();
+  const bitrateId = useId();
+  const qualityId = useId();
   const volumePct = Math.round(prefs.volume * 100);
+  const bitrateFill = ((prefs.bitrateMbps - MIN_BITRATE_MBPS) / (MAX_BITRATE_MBPS - MIN_BITRATE_MBPS)) * 100;
+  const qualityFill = ((prefs.jpegQuality - MIN_JPEG_QUALITY) / (MAX_JPEG_QUALITY - MIN_JPEG_QUALITY)) * 100;
+  const h264Ready = hostCodecs.includes('h264') && h264Supported;
+  const showH264Slider = h264Ready && (prefs.videoCodec === 'auto' || prefs.videoCodec === 'h264');
   const canReadClipboard = useMemo(() => canReadDeviceClipboard(), []);
   const [clipText, setClipText] = useState('');
   const [clipNote, setClipNote] = useState<string | null>(null);
@@ -137,6 +161,216 @@ export function SettingsModal({
       className="settings-modal"
     >
       <div className="set-body" data-testid="settings-modal">
+        {/* ------------------------- video & performance ---------------------- */}
+        <section className="set-section">
+          <div className="set-section-head">
+            <h3 className="set-section-title">
+              <MonitorPlay size={15} /> Video &amp; performance
+            </h3>
+            {activeCodecInfo && (
+              <span className="set-value" data-testid="active-encoder-info">
+                {activeCodecInfo.codec === 'h264' ? 'H.264' : 'JPEG'}
+                {activeCodecInfo.hardware ? ' · HW' : ''}
+                {activeCodecInfo.width > 0 ? ` · ${activeCodecInfo.width}×${activeCodecInfo.height}` : ''}
+              </span>
+            )}
+          </div>
+          <p className="set-hint">
+            Changes apply live without reconnecting. Use <strong>Gaming</strong> for 60 fps low-latency motion, or{' '}
+            <strong>Text &amp; Daily</strong> for crisp native-resolution reading.
+            {!hostCodecs.includes('h264')
+              ? ' This host does not currently expose H.264, so JPEG is used.'
+              : !h264Supported
+                ? ' This browser/WebView does not support WebCodecs H.264, so JPEG is used.'
+                : ''}
+            {liveBitrateMbps > 0 || liveDecodeMs > 0
+              ? ` Live: ${liveBitrateMbps.toFixed(1)} Mbps${liveDecodeMs > 0 ? ` · decode ${liveDecodeMs.toFixed(1)} ms` : ''}.`
+              : ''}
+          </p>
+
+          <div className="set-section-head" style={{ marginTop: 10 }}>
+            <span className="set-row-title">Preset</span>
+          </div>
+          <div className="segmented" role="group" aria-label="Stream preset">
+            <button
+              type="button"
+              className={`segmented-btn ${prefs.streamPreset === 'gaming' ? 'is-active' : ''}`}
+              aria-pressed={prefs.streamPreset === 'gaming'}
+              onClick={() => store.setStreamPreset('gaming')}
+              data-testid="preset-gaming"
+            >
+              Gaming
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${prefs.streamPreset === 'balanced' ? 'is-active' : ''}`}
+              aria-pressed={prefs.streamPreset === 'balanced'}
+              onClick={() => store.setStreamPreset('balanced')}
+              data-testid="preset-balanced"
+            >
+              Balanced
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${prefs.streamPreset === 'text' ? 'is-active' : ''}`}
+              aria-pressed={prefs.streamPreset === 'text'}
+              onClick={() => store.setStreamPreset('text')}
+              data-testid="preset-text"
+            >
+              Text &amp; Daily
+            </button>
+          </div>
+
+          <div className="set-section-head" style={{ marginTop: 12 }}>
+            <span className="set-row-title">Codec</span>
+          </div>
+          <div className="segmented" role="group" aria-label="Video codec">
+            <button
+              type="button"
+              className={`segmented-btn ${prefs.videoCodec === 'auto' ? 'is-active' : ''}`}
+              aria-pressed={prefs.videoCodec === 'auto'}
+              onClick={() => store.setVideoCodec('auto')}
+              data-testid="codec-auto"
+            >
+              Auto
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${prefs.videoCodec === 'h264' ? 'is-active' : ''}`}
+              aria-pressed={prefs.videoCodec === 'h264'}
+              onClick={() => store.setVideoCodec('h264')}
+              disabled={!h264Ready}
+              data-testid="codec-h264"
+            >
+              H.264
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${prefs.videoCodec === 'jpeg' ? 'is-active' : ''}`}
+              aria-pressed={prefs.videoCodec === 'jpeg'}
+              onClick={() => store.setVideoCodec('jpeg')}
+              data-testid="codec-jpeg"
+            >
+              JPEG
+            </button>
+          </div>
+
+          <div className="set-section-head" style={{ marginTop: 12 }}>
+            <span className="set-row-title">Max resolution</span>
+          </div>
+          <div className="segmented" role="group" aria-label="Max resolution">
+            <button
+              type="button"
+              className={`segmented-btn ${prefs.maxResolution === 'native' ? 'is-active' : ''}`}
+              aria-pressed={prefs.maxResolution === 'native'}
+              onClick={() => store.setMaxResolution('native')}
+              data-testid="res-native"
+            >
+              Native
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${prefs.maxResolution === '1080p' ? 'is-active' : ''}`}
+              aria-pressed={prefs.maxResolution === '1080p'}
+              onClick={() => store.setMaxResolution('1080p')}
+              data-testid="res-1080p"
+            >
+              1080p
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${prefs.maxResolution === '720p' ? 'is-active' : ''}`}
+              aria-pressed={prefs.maxResolution === '720p'}
+              onClick={() => store.setMaxResolution('720p')}
+              data-testid="res-720p"
+            >
+              720p
+            </button>
+          </div>
+
+          <div className="set-section-head" style={{ marginTop: 12 }}>
+            <span className="set-row-title">Target FPS</span>
+          </div>
+          <div className="segmented" role="group" aria-label="Target FPS">
+            <button
+              type="button"
+              className={`segmented-btn ${prefs.targetFps === 30 ? 'is-active' : ''}`}
+              aria-pressed={prefs.targetFps === 30}
+              onClick={() => store.setTargetFps(30)}
+              data-testid="fps-30"
+            >
+              30 fps
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${prefs.targetFps === 60 ? 'is-active' : ''}`}
+              aria-pressed={prefs.targetFps === 60}
+              onClick={() => store.setTargetFps(60)}
+              data-testid="fps-60"
+            >
+              60 fps
+            </button>
+          </div>
+
+          {showH264Slider ? (
+            <>
+              <div className="set-section-head" style={{ marginTop: 14 }}>
+                <label className="set-section-title" htmlFor={bitrateId}>
+                  H.264 bitrate
+                </label>
+                <output className="set-value" htmlFor={bitrateId} data-testid="bitrate-value">
+                  {prefs.bitrateMbps} Mbps
+                </output>
+              </div>
+              <input
+                id={bitrateId}
+                type="range"
+                className="range"
+                min={MIN_BITRATE_MBPS}
+                max={MAX_BITRATE_MBPS}
+                step={1}
+                value={prefs.bitrateMbps}
+                style={{ ['--fill' as string]: `${bitrateFill}%` }}
+                onChange={(ev) => store.setBitrateMbps(Number(ev.target.value))}
+                aria-label="H.264 bitrate in Mbps"
+                data-testid="bitrate-slider"
+              />
+              <div className="set-scale" aria-hidden="true">
+                <span>{MIN_BITRATE_MBPS} Mbps (mobile/Tailscale)</span>
+                <span>{MAX_BITRATE_MBPS} Mbps (LAN)</span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="set-section-head" style={{ marginTop: 14 }}>
+                <label className="set-section-title" htmlFor={qualityId}>
+                  JPEG quality
+                </label>
+                <output className="set-value" htmlFor={qualityId} data-testid="jpeg-quality-value">
+                  {prefs.jpegQuality}
+                </output>
+              </div>
+              <input
+                id={qualityId}
+                type="range"
+                className="range"
+                min={MIN_JPEG_QUALITY}
+                max={MAX_JPEG_QUALITY}
+                step={5}
+                value={prefs.jpegQuality}
+                style={{ ['--fill' as string]: `${qualityFill}%` }}
+                onChange={(ev) => store.setJpegQuality(Number(ev.target.value))}
+                aria-label="JPEG quality"
+                data-testid="jpeg-quality-slider"
+              />
+              <div className="set-scale" aria-hidden="true">
+                <span>faster</span>
+                <span>sharper</span>
+              </div>
+            </>
+          )}
+        </section>
+
         {/* ---------------------------- sensitivity --------------------------- */}
         <section className="set-section">
           <div className="set-section-head">

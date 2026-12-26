@@ -5,7 +5,7 @@ namespace RiftDesk.Core.Server;
 /// <summary>Configuration for <see cref="RiftDeskServer"/> (protocol §1 and architecture "Core seams").</summary>
 public sealed class RiftDeskOptions
 {
-    public const string ProductVersion = "0.2.4";
+    public const string ProductVersion = "0.3.0";
     public const int DefaultPort = 47800;
     public const int DefaultTailscaleHttpsPort = 47843;
     public const int DefaultAudioSampleRate = 48000;
@@ -36,6 +36,12 @@ public sealed class RiftDeskOptions
 
     /// <summary>JPEG quality; clamped to 20–95.</summary>
     public int JpegQuality { get; set; } = 60;
+
+    /// <summary>Default H.264 bitrate target in kbps (when clients negotiate H.264 without specifying one).</summary>
+    public int DefaultBitrateKbps { get; set; } = 8_000;
+
+    /// <summary>Enable Windows Media Foundation H.264 encoding (hardware preferred, software fallback) when available.</summary>
+    public bool EnableH264 { get; set; } = true;
 
     /// <summary>Display index (see <see cref="Input.DisplayInfo.GetAll"/>).</summary>
     public int DisplayIndex { get; set; }
@@ -99,6 +105,7 @@ public sealed class RiftDeskOptions
         if (Port is < 0 or > 65535) throw new ArgumentException("Port must be between 0 and 65535.", nameof(Port));
         if (Fps is < MinFps or > MaxFps) throw new ArgumentException($"Fps must be between {MinFps} and {MaxFps}.", nameof(Fps));
         if (JpegQuality is < 20 or > 95) throw new ArgumentException("JpegQuality must be between 20 and 95.", nameof(JpegQuality));
+        if (DefaultBitrateKbps is < 500 or > 40000) throw new ArgumentException("DefaultBitrateKbps must be between 500 and 40000.", nameof(DefaultBitrateKbps));
         if (AckTimeout <= TimeSpan.Zero) throw new ArgumentException("AckTimeout must be positive.", nameof(AckTimeout));
         if (HeartbeatTimeout <= TimeSpan.Zero) throw new ArgumentException("HeartbeatTimeout must be positive.", nameof(HeartbeatTimeout));
         if (HeartbeatCheckInterval <= TimeSpan.Zero) throw new ArgumentException("HeartbeatCheckInterval must be positive.", nameof(HeartbeatCheckInterval));
@@ -121,6 +128,8 @@ public sealed class RiftDeskOptions
             DataDirectory = DataDirectory.Trim(),
             Fps = Fps,
             JpegQuality = JpegQuality,
+            DefaultBitrateKbps = DefaultBitrateKbps,
+            EnableH264 = EnableH264,
             DisplayIndex = DisplayIndex,
             InputEnabled = InputEnabled,
             FixedPin = FixedPin,

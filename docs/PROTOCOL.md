@@ -15,7 +15,7 @@ Public, unauthenticated, safe to call cross-origin.
 ```json
 {
   "service": "riftdesk",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "hostName": "DESKTOP-ABC",
   "pairing": true,
   "pinLength": 6
@@ -68,7 +68,7 @@ Success `200`:
 ```json
 {
   "hostName": "DESKTOP-ABC",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "display": { "width": 1920, "height": 1080 },
   "inputEnabled": true,
   "audio": true,
@@ -107,9 +107,16 @@ Immediately after the upgrade the host sends `welcome`:
 {
   "type": "welcome",
   "hostName": "DESKTOP-ABC",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "display": { "width": 1920, "height": 1080 },
-  "stream": { "fps": 60, "quality": 60 },
+  "stream": {
+    "fps": 60,
+    "quality": 60,
+    "codecs": ["h264", "jpeg"],
+    "activeCodec": "jpeg",
+    "encoder": "DXGI Desktop Duplication · JPEG",
+    "captureBackend": "DXGI Desktop Duplication"
+  },
   "inputEnabled": true,
   "audio": true,
   "clipboard": true,
@@ -137,25 +144,59 @@ Other server messages:
 
 ### 2.2 Screen frames (server -> client, binary)
 
-Every binary WebSocket message is one JPEG frame with a 9-byte big-endian header:
+Two frame kinds share the WebSocket binary stream:
+
+#### Kind `0x01` — JPEG (default for legacy clients)
+
+9-byte big-endian header followed by JPEG bytes (`FF D8 ... FF D9`):
 
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 1 | Frame kind: `0x01` |
 | 1 | 4 | `seq`: uint32, starts at 1 per connection, wraps after 2^32-1 |
-| 5 | 2 | `width`: uint16, JPEG pixel width |
-| 7 | 2 | `height`: uint16, JPEG pixel height |
+| 5 | 2 | `width`: uint16, pixel width |
+| 7 | 2 | `height`: uint16, pixel height |
 | 9 | n | JPEG bytes (`FF D8 ... FF D9`) |
 
-Frames are JPEG (quality configured on the host, default 60). Sequence numbers are strictly increasing per connection; frames may be skipped.
+#### Kind `0x02` — H.264 Annex-B (negotiated via `streamConfig`)
 
-Flow control: the host sends at most one unacknowledged frame at a time. After the client has decoded and drawn a frame it sends:
+14-byte big-endian header followed by Annex-B NAL units (`00 00 00 01` start codes; keyframes include SPS + PPS + IDR):
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | Frame kind: `0x02` |
+| 1 | 4 | `seq`: uint32, strictly increasing per connection |
+| 5 | 2 | `width`: uint16, even encoded pixel width |
+| 7 | 2 | `height`: uint16, even encoded pixel height |
+| 9 | 1 | `flags`: bit 0 (`0x01`) = `KEYFRAME`, bit 1 (`0x02`) = `RESET` (reconfigure decoder) |
+| 10 | 4 | `timestampMs`: uint32, monotonic presentation timestamp in milliseconds |
+| 14 | n | H.264 Annex-B NAL units |
+
+Flow control:
+- **JPEG:** the host pipelines up to **2** unacknowledged frames so Wi-Fi/Tailscale RTT does not throttle FPS to `1000 / RTT`.
+- **H.264:** each client has a bounded ordered queue of 8 frames. If a slow client overflows, the queue is flushed and the host emits a fresh IDR keyframe so reference frames are never corrupted.
+- Unchanged desktop frames are skipped (0% encode CPU & bandwidth while idle).
+
+#### Stream negotiation (`streamConfig` / `requestKeyframe` / `streamCodec`)
+
+Client -> server:
 
 ```json
-{ "type": "ack", "seq": 17 }
+{ "type": "streamConfig", "codec": "h264", "preset": "gaming", "fps": 60, "bitrateKbps": 10000, "quality": 70, "maxWidth": 1920, "maxHeight": 1080 }
+{ "type": "requestKeyframe" }
 ```
 
-If no `ack` arrives within **1000 ms**, the host may send the next frame anyway (so a client that does not ack still receives ~1 fps). The client should ack every frame it receives, including frames it drops while the page is hidden.
+- `codec`: `"auto" | "h264" | "jpeg"`. Legacy clients that never send `streamConfig` stay on JPEG (`0x01`).
+- `preset`: `"gaming" | "balanced" | "text"`.
+- `maxWidth` / `maxHeight`: `0` = native display resolution; otherwise aspect-preserving downscale cap.
+
+Server -> client notification on codec/encoder/resolution change:
+
+```json
+{ "type": "streamCodec", "codec": "h264", "encoder": "AMD H.264 (HW)", "width": 1920, "height": 1080, "fps": 60, "bitrateKbps": 10000, "quality": 60, "hardware": true }
+```
+
+If no `ack` arrives within **1000 ms**, the host may send the next JPEG frame anyway. The client should ack every frame it receives, including frames it drops while the page is hidden.
 
 ### 2.3 Client -> server messages
 

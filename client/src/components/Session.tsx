@@ -25,6 +25,7 @@ import {
   LogOut,
   Maximize,
   Minimize,
+  MonitorPlay,
   MousePointerClick,
   PencilRuler,
   RefreshCw,
@@ -56,9 +57,11 @@ import { useElementSize, useLatest, useLayouts, useMediaQuery, usePrefs } from '
 import { useHostAudio } from '../lib/useAudio';
 import { clipboardErrorMessage, copyTextToDevice } from '../lib/clipboard';
 import { InputStateManager } from '../lib/inputState';
+import { H264StreamDecoder, probeH264Support } from '../lib/h264Decoder';
 import { KeyboardCapture } from '../lib/keyboard';
 import { isTypingTarget } from '../lib/keys';
 import { LookAccumulator } from '../lib/look';
+import { resolutionBoundsFor } from '../lib/prefs';
 import { TouchpadGesture } from '../lib/touch';
 import {
   clamp,
@@ -71,6 +74,8 @@ import {
   mouseWheelMessage,
   type MouseButton,
   type ParsedFrame,
+  type ParsedH264Frame,
+  type StreamCodecMessage,
 } from '../lib/protocol';
 import {
   HostConnection,
@@ -203,6 +208,12 @@ export function Session({ target, onDisconnect }: SessionProps) {
   const [hostClipboardEnabled, setHostClipboardEnabled] = useState(true);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [waitingLong, setWaitingLong] = useState(false);
+  const [hostCodecs, setHostCodecs] = useState<string[]>(['jpeg']);
+  const [activeCodecInfo, setActiveCodecInfo] = useState<StreamCodecMessage | null>(null);
+  const [bitrateMbps, setBitrateMbps] = useState<number>(0);
+  const [decodeMs, setDecodeMs] = useState<number>(0);
+  const [droppedFrames, setDroppedFrames] = useState<number>(0);
+  const [h264Supported, setH264Supported] = useState<boolean>(false);
 
   /* --------------------------------- refs --------------------------------- */
 
@@ -239,7 +250,12 @@ export function Session({ target, onDisconnect }: SessionProps) {
   const streamingRef = useRef(false);
   const frameAspectRef = useRef(16 / 9);
   const frameErrorNotifiedRef = useRef(false);
-  const fpsRef = useRef({ frames: 0, last: 0 });
+  const fpsRef = useRef({ frames: 0, bytes: 0, decodeSum: 0, decodeCount: 0, last: 0 });
+  const h264DecoderRef = useRef<H264StreamDecoder | null>(null);
+  const h264SupportedRef = useRef(false);
+  const h264FailedRef = useRef(false);
+  const hostCodecsRef = useRef<string[]>(['jpeg']);
+  const lastKeyframeReqRef = useRef(0);
 
   const pointerLockedRef = useRef(false);
   const canvasDriverRef = useRef<{ pointerId: number; pointerType: string; button: MouseButton } | null>(null);
@@ -376,6 +392,95 @@ export function Session({ target, onDisconnect }: SessionProps) {
 
   /* ------------------------------ frame pump ------------------------------ */
 
+  const recordDrawnFrame = useCallback((w: number, h: number, byteLen: number, decMs: number) => {
+    const aspect = w / h;
+    if (Number.isFinite(aspect) && aspect > 0 && Math.abs(frameAspectRef.current - aspect) > 0.0005) {
+      frameAspectRef.current = aspect;
+      setFrameAspect(aspect);
+    }
+    if (!streamingRef.current) {
+      streamingRef.current = true;
+      setStreaming(true);
+    }
+    const now = performance.now();
+    const counter = fpsRef.current;
+    if (counter.last === 0) counter.last = now;
+    counter.frames += 1;
+    counter.bytes += byteLen;
+    counter.decodeSum += decMs;
+    counter.decodeCount += 1;
+    const elapsed = now - counter.last;
+    if (elapsed >= 1000) {
+      const value = Math.round((counter.frames * 1000) / elapsed);
+      const mbps = (counter.bytes * 8) / (elapsed * 1000);
+      const avgDec = counter.decodeCount > 0 ? counter.decodeSum / counter.decodeCount : 0;
+      counter.frames = 0;
+      counter.bytes = 0;
+      counter.decodeSum = 0;
+      counter.decodeCount = 0;
+      counter.last = now;
+      setFps(value);
+      setBitrateMbps(Math.round(mbps * 10) / 10);
+      setDecodeMs(Math.round(avgDec * 10) / 10);
+      if (h264DecoderRef.current) {
+        setDroppedFrames(h264DecoderRef.current.currentStats.droppedFrames);
+      }
+    }
+  }, []);
+
+  const sendEffectiveStreamConfig = useCallback((conn: HostConnection | null, codecsOverride?: string[]) => {
+    if (!conn || !conn.isOpen) return;
+    const p = prefsRef.current;
+    const codecs = codecsOverride ?? hostCodecsRef.current;
+    const hostHasH264 = codecs.includes('h264');
+    const wantH264 =
+      hostHasH264 &&
+      !h264FailedRef.current &&
+      h264SupportedRef.current &&
+      (p.videoCodec === 'auto' || p.videoCodec === 'h264');
+    const bounds = resolutionBoundsFor(p.maxResolution);
+    conn.sendStreamConfig({
+      codec: wantH264 ? 'h264' : 'jpeg',
+      preset: p.streamPreset,
+      fps: p.targetFps,
+      bitrateKbps: p.bitrateMbps * 1000,
+      quality: p.jpegQuality,
+      maxWidth: bounds.maxWidth,
+      maxHeight: bounds.maxHeight,
+    });
+  }, [prefsRef]);
+
+  const ensureH264Decoder = useCallback(() => {
+    if (h264DecoderRef.current) return h264DecoderRef.current;
+    const decoder = new H264StreamDecoder({
+      onFrame: (frame, w, h, decMs) => {
+        const canvas = canvasRef.current;
+        const ctx = ctxRef.current;
+        if (!canvas || !ctx || w <= 0 || h <= 0) return;
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        ctx.drawImage(frame, 0, 0, w, h);
+        recordDrawnFrame(w, h, 0, decMs);
+      },
+      onNeedKeyframe: () => {
+        const now = performance.now();
+        if (now - lastKeyframeReqRef.current < 250) return;
+        lastKeyframeReqRef.current = now;
+        connRef.current?.requestKeyframe();
+      },
+      onFatalError: (reason) => {
+        h264FailedRef.current = true;
+        h264DecoderRef.current = null;
+        pushToast(`H.264 decode failed (${reason}) — switched to JPEG.`, 'warn');
+        sendEffectiveStreamConfig(connRef.current);
+      },
+    });
+    h264DecoderRef.current = decoder;
+    return decoder;
+  }, [pushToast, recordDrawnFrame, sendEffectiveStreamConfig]);
+
   const pumpRef = useRef<() => void>(() => undefined);
   const pump = useCallback(() => {
     if (decodingRef.current) return;
@@ -385,6 +490,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
     decodingRef.current = true;
     const gen = decodeGenRef.current;
     const { frame } = item;
+    const decodeStart = performance.now();
     void (async () => {
       try {
         if (!looksLikeJpeg(frame.jpeg)) throw new Error('not a JPEG payload');
@@ -403,25 +509,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
                   canvas.height = h;
                 }
                 ctx.drawImage(decoded.source, 0, 0, w, h);
-                const aspect = w / h;
-                if (Number.isFinite(aspect) && aspect > 0 && Math.abs(frameAspectRef.current - aspect) > 0.0005) {
-                  frameAspectRef.current = aspect;
-                  setFrameAspect(aspect);
-                }
-                if (!streamingRef.current) {
-                  streamingRef.current = true;
-                  setStreaming(true);
-                }
-                const now = performance.now();
-                const counter = fpsRef.current;
-                if (counter.last === 0) counter.last = now;
-                counter.frames += 1;
-                if (now - counter.last >= 1000) {
-                  const value = Math.round((counter.frames * 1000) / (now - counter.last));
-                  counter.frames = 0;
-                  counter.last = now;
-                  setFps(value);
-                }
+                recordDrawnFrame(w, h, frame.jpeg.byteLength, Math.max(0, performance.now() - decodeStart));
               }
             }
           }
@@ -434,9 +522,6 @@ export function Session({ target, onDisconnect }: SessionProps) {
           pushToast('The host sent a video frame RiftDesk could not decode. Skipping it.', 'warn');
         }
       } finally {
-        // Only the decode belonging to the current generation may reset the
-        // pump, ack, or start the next frame — a late decode from a previous
-        // connection must not ack a stale seq on the new socket.
         if (gen === decodeGenRef.current) {
           decodingRef.current = false;
           connRef.current?.ack(frame.seq);
@@ -444,7 +529,7 @@ export function Session({ target, onDisconnect }: SessionProps) {
         }
       }
     })();
-  }, [pushToast]);
+  }, [pushToast, recordDrawnFrame]);
   pumpRef.current = pump;
 
   /* ------------------------------ connection ------------------------------ */
@@ -461,8 +546,11 @@ export function Session({ target, onDisconnect }: SessionProps) {
     streamingRef.current = false;
     frameAspectRef.current = 16 / 9;
     frameErrorNotifiedRef.current = false;
-    fpsRef.current = { frames: 0, last: 0 };
+    fpsRef.current = { frames: 0, bytes: 0, decodeSum: 0, decodeCount: 0, last: 0 };
     pendingFrameRef.current = null;
+    h264DecoderRef.current?.close();
+    h264DecoderRef.current = null;
+    h264FailedRef.current = false;
     decodeGenRef.current += 1;
     lookAccRef.current.reset();
     cancelTouchGesture();
@@ -486,6 +574,18 @@ export function Session({ target, onDisconnect }: SessionProps) {
     setHostClipboardEnabled(true);
     setStreamError(null);
     setWaitingLong(false);
+    setActiveCodecInfo(null);
+    setBitrateMbps(0);
+    setDecodeMs(0);
+    setDroppedFrames(0);
+    void probeH264Support().then((info) => {
+      if (cancelled) return;
+      h264SupportedRef.current = info.supported;
+      setH264Supported(info.supported);
+      if (welcomedRef.current && connRef.current?.isOpen) {
+        sendEffectiveStreamConfig(connRef.current);
+      }
+    });
 
     const clearReconnectTimer = () => {
       if (reconnectTimerRef.current !== null) {
@@ -541,6 +641,8 @@ export function Session({ target, onDisconnect }: SessionProps) {
           pendingFrameRef.current = null;
           decodingRef.current = false;
           decodeGenRef.current += 1;
+          h264DecoderRef.current?.close();
+          h264DecoderRef.current = null;
           if (shutdownRef.current || detail.code === 1012) {
             setEndState({ kind: 'shutdown', message: closeDetailMessage(detail) });
             return;
@@ -592,6 +694,10 @@ export function Session({ target, onDisconnect }: SessionProps) {
           setPhase('connected');
           setRtt(null);
           frameErrorNotifiedRef.current = false;
+          const offered = msg.stream?.codecs ?? ['jpeg'];
+          hostCodecsRef.current = offered;
+          setHostCodecs(offered);
+          sendEffectiveStreamConfig(conn, offered);
           if (isReconnect) pushToast('Reconnected to the host.', 'ok');
         },
         onFrame: (frame, buffer) => {
@@ -600,6 +706,21 @@ export function Session({ target, onDisconnect }: SessionProps) {
           if (dropped && dropped.frame.seq !== frame.seq) connRef.current?.ack(dropped.frame.seq);
           pendingFrameRef.current = { frame, buffer };
           pumpRef.current();
+        },
+        onH264Frame: (frame: ParsedH264Frame) => {
+          if (cancelled) return;
+          fpsRef.current.bytes += frame.data.byteLength;
+          const decoder = ensureH264Decoder();
+          decoder.decode(frame.data, frame.width, frame.height, frame.isKeyframe, frame.isReset, frame.timestampMs);
+          connRef.current?.ack(frame.seq);
+        },
+        onStreamCodec: (msg: StreamCodecMessage) => {
+          if (cancelled) return;
+          setActiveCodecInfo(msg);
+          if (msg.codec !== 'h264' && h264DecoderRef.current) {
+            h264DecoderRef.current.close();
+            h264DecoderRef.current = null;
+          }
         },
         onInputEnabled: (enabled) => {
           if (cancelled) return;
@@ -697,6 +818,8 @@ export function Session({ target, onDisconnect }: SessionProps) {
       pendingFrameRef.current = null;
       decodingRef.current = false;
       decodeGenRef.current += 1;
+      h264DecoderRef.current?.close();
+      h264DecoderRef.current = null;
       try {
         if (document.pointerLockElement) document.exitPointerLock();
       } catch {
@@ -738,6 +861,23 @@ export function Session({ target, onDisconnect }: SessionProps) {
     },
     [],
   );
+
+  // Live-apply video/encoder settings whenever the user tweaks them in Settings (no reconnect needed).
+  useEffect(() => {
+    if (!welcomed || phase !== 'connected') return;
+    if (prefs.videoCodec === 'h264') h264FailedRef.current = false;
+    sendEffectiveStreamConfig(connRef.current);
+  }, [
+    welcomed,
+    phase,
+    prefs.videoCodec,
+    prefs.streamPreset,
+    prefs.maxResolution,
+    prefs.bitrateMbps,
+    prefs.jpegQuality,
+    prefs.targetFps,
+    sendEffectiveStreamConfig,
+  ]);
 
   // Switch touch modes cleanly: never leave a button held or an old gesture half-finished.
   useEffect(() => {
@@ -871,6 +1011,9 @@ export function Session({ target, onDisconnect }: SessionProps) {
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') releaseAllSafety();
+      else if (document.visibilityState === 'visible' && h264DecoderRef.current) {
+        h264DecoderRef.current.reset();
+      }
     };
     const onPageHide = () => {
       releaseAllSafety();
@@ -1397,9 +1540,23 @@ export function Session({ target, onDisconnect }: SessionProps) {
             </span>
           )}
           {fps > 0 && phase === 'connected' && (
-            <span className="tb-chip tb-fps" title="Decoded frames per second">
+            <span
+              className="tb-chip tb-fps"
+              title={`Decoded frames per second${decodeMs > 0 ? ` · decode ${decodeMs} ms` : ''}${droppedFrames > 0 ? ` · dropped ${droppedFrames}` : ''}`}
+            >
               <Gauge size={13} />
               {fps} fps
+            </span>
+          )}
+          {streaming && phase === 'connected' && activeCodecInfo && (
+            <span
+              className="tb-chip tb-codec"
+              title={`${activeCodecInfo.encoder || activeCodecInfo.codec}${activeCodecInfo.width > 0 ? ` · ${activeCodecInfo.width}×${activeCodecInfo.height}` : ''}${decodeMs > 0 ? ` · decode ${decodeMs} ms` : ''}${droppedFrames > 0 ? ` · dropped ${droppedFrames}` : ''}`}
+              data-testid="codec-badge"
+            >
+              <MonitorPlay size={13} />
+              {activeCodecInfo.codec === 'h264' ? 'H.264' : 'JPEG'}
+              {bitrateMbps > 0 ? ` · ${bitrateMbps.toFixed(1)} Mbps` : ''}
             </span>
           )}
 
@@ -1636,6 +1793,11 @@ export function Session({ target, onDisconnect }: SessionProps) {
             clipboardEnabled={hostClipboardEnabled}
             onGetPcClipboard={requestPcClipboard}
             onSendClipboard={sendClipboardToPc}
+            hostCodecs={hostCodecs}
+            h264Supported={h264Supported}
+            activeCodecInfo={activeCodecInfo}
+            liveBitrateMbps={bitrateMbps}
+            liveDecodeMs={decodeMs}
           />
         )}
 

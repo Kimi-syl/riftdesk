@@ -9,14 +9,20 @@ import {
   HEARTBEAT_TIMEOUT_MS,
   PING_INTERVAL_MS,
   ackMessage,
-  parseFrame,
+  parseAnyFrame,
   parseServerMessage,
   pingMessage,
   releaseAllMessage,
+  requestKeyframeMessage,
+  streamConfigMessage,
+  type AnyParsedFrame,
   type ClientMessage,
   type ClipboardMessage,
   type ClipboardSetResultMessage,
   type ParsedFrame,
+  type ParsedH264Frame,
+  type StreamCodecMessage,
+  type StreamConfigMessage,
   type WelcomeMessage,
 } from './protocol';
 import { wsUrlFor } from './url';
@@ -47,6 +53,8 @@ export interface ConnectionCallbacks {
   onPhase?: (phase: ConnectionPhase, detail?: DisconnectDetail) => void;
   onWelcome?: (msg: WelcomeMessage) => void;
   onFrame?: (frame: ParsedFrame, buffer: ArrayBuffer) => void;
+  onH264Frame?: (frame: ParsedH264Frame, buffer: ArrayBuffer) => void;
+  onStreamCodec?: (msg: StreamCodecMessage) => void;
   onInputEnabled?: (enabled: boolean) => void;
   onAudioEnabled?: (enabled: boolean) => void;
   onClipboard?: (msg: ClipboardMessage) => void;
@@ -248,6 +256,14 @@ export class HostConnection {
     return this.send(releaseAllMessage());
   }
 
+  sendStreamConfig(config: Omit<StreamConfigMessage, 'type'>): boolean {
+    return this.send(streamConfigMessage(config));
+  }
+
+  requestKeyframe(): boolean {
+    return this.send(requestKeyframeMessage());
+  }
+
   pingNow(): void {
     if (!this.isOpen) return;
     const t = this.now();
@@ -286,14 +302,18 @@ export class HostConnection {
   }
 
   private handleBinary(buffer: ArrayBuffer): void {
-    let frame: ParsedFrame;
+    let frame: AnyParsedFrame;
     try {
-      frame = parseFrame(buffer);
+      frame = parseAnyFrame(buffer);
     } catch (err) {
       this.opts.callbacks.onFrameError?.(err instanceof Error ? err.message : 'Invalid frame');
       return;
     }
-    this.opts.callbacks.onFrame?.(frame, buffer);
+    if (frame.isH264) {
+      this.opts.callbacks.onH264Frame?.(frame, buffer);
+    } else {
+      this.opts.callbacks.onFrame?.(frame, buffer);
+    }
   }
 
   private handleText(text: string): void {
@@ -326,6 +346,9 @@ export class HostConnection {
         break;
       case 'stream':
         this.opts.callbacks.onStreamStatus?.(msg.ok, msg.message);
+        break;
+      case 'streamCodec':
+        this.opts.callbacks.onStreamCodec?.(msg);
         break;
       case 'error':
         this.opts.callbacks.onHostError?.(msg.code, msg.message);

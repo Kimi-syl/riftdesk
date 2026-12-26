@@ -7,19 +7,17 @@ using RiftDesk.Core.Input;
 namespace RiftDesk.Core.Capture;
 
 /// <summary>
-/// GDI screen capture of one physical display, with the cursor drawn into the frame and JPEG
-/// encoding at the configured quality.
+/// GDI screen capture of one physical display, with cursor compositing, static-frame change detection,
+/// fast downscaling, and reusable JPEG encoding buffers.
 /// <list type="bullet">
 /// <item><c>BitBlt</c> of the display at physical pixels into a 32-bit top-down DIB section.</item>
 /// <item><c>GetCursorInfo</c> + <c>DrawIconEx</c> to composite the cursor.</item>
-/// <item>GDI+ JPEG encoder with an explicit quality parameter.</item>
+/// <item>Reusable GDI+ JPEG encoder + <see cref="RawFrame"/> for shared H.264/JPEG encoding.</item>
 /// </list>
-/// All GDI handles are created once per instance and released by <see cref="Dispose"/>.
-/// <see cref="CaptureJpeg"/> is safe to call repeatedly and from multiple threads (serialized).
 /// The display size is re-checked on every capture and the GDI resources are rebuilt when the display
 /// changes (RDP window resizes, rotation, monitor mode switches) or when BitBlt fails transiently.
 /// </summary>
-public sealed class GdiScreenSource : IScreenSource
+public sealed class GdiScreenSource : IRawScreenSource
 {
     private readonly object _gate = new();
     private readonly int _displayIndex;
@@ -31,6 +29,17 @@ public sealed class GdiScreenSource : IScreenSource
     private IntPtr _oldBitmap;
     private IntPtr _bits;
     private bool _disposed;
+
+    // Reusable encoding / scaling state (zero per-frame setup churn).
+    private readonly RawFrame _rawFrame = new();
+    private byte[] _scaledBuffer = Array.Empty<byte>();
+    private byte[] _fullBuffer = Array.Empty<byte>();
+    private MemoryStream? _jpegStream;
+    private EncoderParameters? _encoderParams;
+    private EncoderParameter? _qualityParam;
+    private int _lastQuality = -1;
+    private ulong _lastFrameHash;
+    private bool _hasLastHash;
 
     public GdiScreenSource(int displayIndex = 0)
     {
@@ -50,30 +59,36 @@ public sealed class GdiScreenSource : IScreenSource
         }
     }
 
+    public string CaptureBackendName => "GDI BitBlt";
     public Size DisplaySize { get; private set; }
 
     public byte[] CaptureJpeg(int quality)
     {
-        quality = Math.Clamp(quality, 20, 95);
+        quality = Math.Clamp(quality, StreamSettings.MinJpegQuality, StreamSettings.MaxJpegQuality);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            var frame = CaptureRawLocked(0, 0, requireEven: false, forceChanged: true);
+            return EncodeJpegLocked(frame, quality);
+        }
+    }
 
-            // Follow display mode changes (RDP resize, rotation, resolution change) instead of capturing stale bounds.
-            RefreshDisplayLocked();
-            try
-            {
-                return CaptureOnceLocked(quality);
-            }
-            catch (Win32Exception)
-            {
-                // The desktop surface can vanish or be recreated transiently (RDP resize / session transition,
-                // lock screen, DWM restart). Rebuild the resources and retry once before reporting an error.
-                RefreshBoundsOnlyLocked();
-                ReleaseResourcesLocked();
-                CreateResourcesLocked();
-                return CaptureOnceLocked(quality);
-            }
+    public RawFrame CaptureRaw(int maxWidth, int maxHeight, bool requireEven = true, bool forceChanged = false)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return CaptureRawLocked(maxWidth, maxHeight, requireEven, forceChanged);
+        }
+    }
+
+    public byte[] EncodeJpeg(RawFrame frame, int quality)
+    {
+        quality = Math.Clamp(quality, StreamSettings.MinJpegQuality, StreamSettings.MaxJpegQuality);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return EncodeJpegLocked(frame, quality);
         }
     }
 
@@ -84,16 +99,122 @@ public sealed class GdiScreenSource : IScreenSource
             if (_disposed) return;
             _disposed = true;
             ReleaseResourcesLocked();
+            _jpegStream?.Dispose();
+            _jpegStream = null;
+            _encoderParams?.Dispose();
+            _encoderParams = null;
+            _qualityParam?.Dispose();
+            _qualityParam = null;
         }
     }
 
     // ------------------------------------------------------------------ internals
+
+    private RawFrame CaptureRawLocked(int maxWidth, int maxHeight, bool requireEven, bool forceChanged)
+    {
+        RefreshDisplayLocked();
+        ulong cursorSig;
+        try
+        {
+            cursorSig = CaptureToDibLocked();
+        }
+        catch (Win32Exception)
+        {
+            RefreshBoundsOnlyLocked();
+            ReleaseResourcesLocked();
+            CreateResourcesLocked();
+            _hasLastHash = false;
+            cursorSig = CaptureToDibLocked();
+        }
+
+        int srcW = _bounds.Width;
+        int srcH = _bounds.Height;
+        int srcBytes = _stride * srcH;
+        var srcSpan = GetDibSpanLocked(srcBytes);
+
+        // Fast static-frame detection (avoids re-encoding unchanged desktop screens).
+        ulong hash = StreamScaling.ComputeFrameHash(srcSpan, srcW, srcH, _stride, cursorSig);
+        bool changed = forceChanged || !_hasLastHash || hash != _lastFrameHash;
+        _lastFrameHash = hash;
+        _hasLastHash = true;
+
+        var (dstW, dstH) = StreamScaling.ComputeTargetSize(srcW, srcH, maxWidth, maxHeight, requireEven);
+        int dstStride = dstW * 4;
+        int dstBytes = dstStride * dstH;
+
+        _rawFrame.Width = dstW;
+        _rawFrame.Height = dstH;
+        _rawFrame.Stride = dstStride;
+        _rawFrame.DisplayWidth = srcW;
+        _rawFrame.DisplayHeight = srcH;
+        _rawFrame.TimestampMs = unchecked((uint)Environment.TickCount64);
+        _rawFrame.Changed = changed;
+
+        if (!changed)
+        {
+            // Still ensure buffer reference is valid in case caller needs it after force/reset.
+            if (_rawFrame.Buffer.Length < dstBytes)
+                _rawFrame.Buffer = new byte[dstBytes];
+            return _rawFrame;
+        }
+
+        if (dstW == srcW && dstH == srcH)
+        {
+            if (_fullBuffer.Length < dstBytes) _fullBuffer = new byte[dstBytes];
+            srcSpan.Slice(0, dstBytes).CopyTo(_fullBuffer);
+            _rawFrame.Buffer = _fullBuffer;
+        }
+        else
+        {
+            if (_scaledBuffer.Length < dstBytes) _scaledBuffer = new byte[dstBytes];
+            StreamScaling.DownscaleBgra(srcSpan, srcW, srcH, _stride, _scaledBuffer.AsSpan(0, dstBytes), dstW, dstH, dstStride);
+            _rawFrame.Buffer = _scaledBuffer;
+        }
+
+        return _rawFrame;
+    }
+
+    private byte[] EncodeJpegLocked(RawFrame frame, int quality)
+    {
+        if (frame.Width <= 0 || frame.Height <= 0 || frame.Buffer.Length < frame.Stride * frame.Height)
+            throw new InvalidOperationException("Cannot encode an empty frame as JPEG.");
+
+        var handle = GCHandle.Alloc(frame.Buffer, GCHandleType.Pinned);
+        try
+        {
+            using var bitmap = new Bitmap(frame.Width, frame.Height, frame.Stride, PixelFormat.Format32bppRgb, handle.AddrOfPinnedObject());
+            int cap = Math.Max(4096, frame.Width * frame.Height / 8);
+            _jpegStream ??= new MemoryStream(cap);
+            _jpegStream.SetLength(0);
+            if (_jpegStream.Capacity < cap) _jpegStream.Capacity = cap;
+
+            if (_encoderParams == null || _qualityParam == null || _lastQuality != quality)
+            {
+                _encoderParams?.Dispose();
+                _qualityParam?.Dispose();
+                _qualityParam = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
+                _encoderParams = new EncoderParameters(1);
+                _encoderParams.Param[0] = _qualityParam;
+                _lastQuality = quality;
+            }
+
+            bitmap.Save(_jpegStream, GetJpegEncoder(), _encoderParams);
+            return _jpegStream.ToArray();
+        }
+        finally
+        {
+            handle.Free();
+        }
+    }
+
+    private unsafe ReadOnlySpan<byte> GetDibSpanLocked(int length) => new(_bits.ToPointer(), length);
 
     private void RefreshDisplayLocked()
     {
         if (!RefreshBoundsOnlyLocked()) return;
         ReleaseResourcesLocked();
         CreateResourcesLocked();
+        _hasLastHash = false;
     }
 
     /// <summary>Updates _bounds/_stride/DisplaySize from the current monitor layout. Returns true when they changed.</summary>
@@ -115,7 +236,7 @@ public sealed class GdiScreenSource : IScreenSource
         return true;
     }
 
-    private byte[] CaptureOnceLocked(int quality)
+    private ulong CaptureToDibLocked()
     {
         if (_bounds.Width <= 0 || _bounds.Height <= 0)
             throw new InvalidOperationException($"Display has an invalid size ({_bounds.Width}x{_bounds.Height}).");
@@ -126,16 +247,7 @@ public sealed class GdiScreenSource : IScreenSource
             && !BitBlt(_memDc, 0, 0, _bounds.Width, _bounds.Height, _screenDc, _bounds.Left, _bounds.Top, SRCCOPY))
             throw new Win32Exception(Marshal.GetLastWin32Error(), "BitBlt of the display failed.");
 
-        DrawCursorLocked();
-
-        // Wrap the DIB section's pixels (no copy) and let GDI+ encode the JPEG.
-        using var bitmap = new Bitmap(_bounds.Width, _bounds.Height, _stride, PixelFormat.Format32bppRgb, _bits);
-        using var stream = new MemoryStream(Math.Max(4096, _bounds.Width * _bounds.Height / 8));
-        var encoder = GetJpegEncoder();
-        using var parameters = new EncoderParameters(1);
-        parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
-        bitmap.Save(stream, encoder, parameters);
-        return stream.ToArray();
+        return DrawCursorLocked();
     }
 
     private void CreateResourcesLocked()
@@ -188,11 +300,13 @@ public sealed class GdiScreenSource : IScreenSource
         _bits = IntPtr.Zero;
     }
 
-    private void DrawCursorLocked()
+    private ulong DrawCursorLocked()
     {
         var cursor = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
-        if (!GetCursorInfo(ref cursor) || cursor.flags != CURSOR_SHOWING || cursor.hCursor == IntPtr.Zero) return;
-        if (!GetIconInfo(cursor.hCursor, out var icon)) return;
+        if (!GetCursorInfo(ref cursor) || cursor.flags != CURSOR_SHOWING || cursor.hCursor == IntPtr.Zero) return 0;
+
+        ulong sig = ((ulong)(uint)cursor.ptScreenPos.X << 32) ^ (uint)cursor.ptScreenPos.Y ^ (ulong)cursor.hCursor.ToInt64();
+        if (!GetIconInfo(cursor.hCursor, out var icon)) return sig;
 
         try
         {
@@ -206,6 +320,7 @@ public sealed class GdiScreenSource : IScreenSource
             if (icon.hbmColor != IntPtr.Zero) DeleteObject(icon.hbmColor);
             if (icon.hbmMask != IntPtr.Zero) DeleteObject(icon.hbmMask);
         }
+        return sig;
     }
 
     private static ImageCodecInfo GetJpegEncoder() =>
@@ -265,7 +380,6 @@ public sealed class GdiScreenSource : IScreenSource
     private struct BITMAPINFO
     {
         public BITMAPINFOHEADER bmiHeader;
-        // One palette entry is enough: 32bpp BI_RGB bitmaps never use the color table.
         public uint bmiColors;
     }
 

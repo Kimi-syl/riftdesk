@@ -3,11 +3,15 @@
  * client→server message builders. Mirrors docs/PROTOCOL.md.
  */
 
-export const PROTOCOL_VERSION = '0.2.4';
+export const PROTOCOL_VERSION = '0.3.0';
 export const DEFAULT_HOST_PORT = 47800;
 
 export const FRAME_HEADER_SIZE = 9;
+export const H264_HEADER_SIZE = 14;
 export const FRAME_KIND_JPEG = 0x01;
+export const FRAME_KIND_H264 = 0x02;
+export const H264_FLAG_KEYFRAME = 0x01;
+export const H264_FLAG_RESET = 0x02;
 
 export const PING_INTERVAL_MS = 4000;
 export const ACK_TIMEOUT_MS = 1000;
@@ -99,6 +103,71 @@ export function parseFrame(buffer: ArrayBuffer | ArrayBufferView): ParsedFrame {
   return { ...header, jpeg };
 }
 
+export interface ParsedH264Frame {
+  kind: typeof FRAME_KIND_H264;
+  seq: number;
+  width: number;
+  height: number;
+  flags: number;
+  isKeyframe: boolean;
+  isReset: boolean;
+  timestampMs: number;
+  data: Uint8Array;
+}
+
+export type AnyParsedFrame = (ParsedFrame & { isH264?: false }) | (ParsedH264Frame & { isH264: true });
+
+/** Parse an H.264 Annex-B binary frame (14-byte header + NAL units). */
+export function parseH264Frame(buffer: ArrayBuffer | ArrayBufferView): ParsedH264Frame {
+  const bytes =
+    buffer instanceof ArrayBuffer
+      ? new Uint8Array(buffer)
+      : new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  if (bytes.byteLength < H264_HEADER_SIZE) {
+    throw new FrameError('too_short', `H.264 frame is ${bytes.byteLength} bytes; header needs ${H264_HEADER_SIZE}.`);
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const kind = view.getUint8(0);
+  if (kind !== FRAME_KIND_H264) {
+    throw new FrameError('bad_kind', `Expected H.264 frame kind 0x02, got 0x${kind.toString(16).padStart(2, '0')}.`);
+  }
+  const seq = view.getUint32(1, false);
+  const width = view.getUint16(5, false);
+  const height = view.getUint16(7, false);
+  const flags = view.getUint8(9);
+  const timestampMs = view.getUint32(10, false);
+  const data = bytes.subarray(H264_HEADER_SIZE);
+  if (data.byteLength <= 0) {
+    throw new FrameError('empty_payload', 'H.264 frame carries no payload.');
+  }
+  return {
+    kind: FRAME_KIND_H264,
+    seq,
+    width,
+    height,
+    flags,
+    isKeyframe: (flags & H264_FLAG_KEYFRAME) !== 0,
+    isReset: (flags & H264_FLAG_RESET) !== 0,
+    timestampMs,
+    data,
+  };
+}
+
+/** Parse either a JPEG (0x01) or H.264 Annex-B (0x02) binary frame. */
+export function parseAnyFrame(buffer: ArrayBuffer | ArrayBufferView): AnyParsedFrame {
+  const bytes =
+    buffer instanceof ArrayBuffer
+      ? new Uint8Array(buffer)
+      : new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  if (bytes.byteLength < 1) {
+    throw new FrameError('too_short', 'Empty frame buffer.');
+  }
+  if (bytes[0] === FRAME_KIND_H264) {
+    return { ...parseH264Frame(bytes), isH264: true };
+  }
+  return { ...parseFrame(bytes), isH264: false };
+}
+
 /** Cheap sanity check that a payload looks like a JPEG (SOI ... EOI). */
 export function looksLikeJpeg(jpeg: Uint8Array): boolean {
   return (
@@ -119,7 +188,14 @@ export interface WelcomeMessage {
   hostName: string;
   version: string;
   display: { width: number; height: number };
-  stream?: { fps?: number; quality?: number };
+  stream?: {
+    fps?: number;
+    quality?: number;
+    codecs?: string[];
+    activeCodec?: string;
+    encoder?: string;
+    captureBackend?: string;
+  };
   inputEnabled: boolean;
   /** Whether the host currently shares system audio (defaults to true for older hosts). */
   audio?: boolean;
@@ -148,6 +224,19 @@ export interface ClipboardSetResultMessage {
   ok: boolean;
   error?: string;
   requestId?: string;
+}
+
+/** Host notification when active video codec, encoder, or encoded resolution changes. */
+export interface StreamCodecMessage {
+  type: 'streamCodec';
+  codec: 'h264' | 'jpeg' | string;
+  encoder: string;
+  width: number;
+  height: number;
+  fps: number;
+  bitrateKbps: number;
+  quality: number;
+  hardware: boolean;
 }
 
 /** Screen-capture health pushed by the host (on connect and whenever it changes). */
@@ -190,6 +279,7 @@ export type ServerMessage =
   | ClipboardMessage
   | ClipboardSetResultMessage
   | StreamStatusMessage
+  | StreamCodecMessage
   | ServerErrorMessage
   | ServerShutdownMessage
   | UnknownServerMessage;
@@ -232,6 +322,12 @@ export function parseServerMessage(text: string): ServerMessage | null {
           fps: typeof streamRaw.fps === 'number' ? streamRaw.fps : undefined,
           quality: typeof streamRaw.quality === 'number' ? streamRaw.quality : undefined,
         };
+        if (Array.isArray(streamRaw.codecs)) {
+          msg.stream.codecs = streamRaw.codecs.filter((c): c is string => typeof c === 'string');
+        }
+        if (typeof streamRaw.activeCodec === 'string') msg.stream.activeCodec = streamRaw.activeCodec;
+        if (typeof streamRaw.encoder === 'string') msg.stream.encoder = streamRaw.encoder;
+        if (typeof streamRaw.captureBackend === 'string') msg.stream.captureBackend = streamRaw.captureBackend;
       }
       return msg;
     }
@@ -261,6 +357,19 @@ export function parseServerMessage(text: string): ServerMessage | null {
       const msg: StreamStatusMessage = { type: 'stream', ok: obj.ok !== false };
       if (typeof obj.message === 'string' && obj.message) msg.message = obj.message;
       return msg;
+    }
+    case 'streamCodec': {
+      return {
+        type: 'streamCodec',
+        codec: typeof obj.codec === 'string' ? obj.codec : 'jpeg',
+        encoder: typeof obj.encoder === 'string' ? obj.encoder : '',
+        width: toFiniteNumber(obj.width, 0),
+        height: toFiniteNumber(obj.height, 0),
+        fps: toFiniteNumber(obj.fps, 60),
+        bitrateKbps: toFiniteNumber(obj.bitrateKbps, 8000),
+        quality: toFiniteNumber(obj.quality, 70),
+        hardware: obj.hardware === true,
+      };
     }
     case 'error':
       return {
@@ -328,6 +437,19 @@ export interface ClipboardSetMessage {
   text: string;
   requestId: string;
 }
+export interface StreamConfigMessage {
+  type: 'streamConfig';
+  codec?: 'auto' | 'h264' | 'jpeg';
+  preset?: 'gaming' | 'balanced' | 'text';
+  fps?: number;
+  bitrateKbps?: number;
+  quality?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+}
+export interface RequestKeyframeMessage {
+  type: 'requestKeyframe';
+}
 
 export type ClientMessage =
   | AckMessage
@@ -339,7 +461,9 @@ export type ClientMessage =
   | MouseButtonMessage
   | MouseWheelMessage
   | ClipboardGetMessage
-  | ClipboardSetMessage;
+  | ClipboardSetMessage
+  | StreamConfigMessage
+  | RequestKeyframeMessage;
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -409,6 +533,14 @@ export function clipboardGetMessage(requestId: string): ClipboardGetMessage {
 export function clipboardSetMessage(text: string, requestId: string): ClipboardSetMessage {
   const trimmed = String(text ?? '').slice(0, MAX_CLIPBOARD_CHARS);
   return { type: 'clipboardSet', text: trimmed, requestId };
+}
+
+export function streamConfigMessage(cfg: Omit<StreamConfigMessage, 'type'>): StreamConfigMessage {
+  return { type: 'streamConfig', ...cfg };
+}
+
+export function requestKeyframeMessage(): RequestKeyframeMessage {
+  return { type: 'requestKeyframe' };
 }
 
 function toFiniteNumber(value: unknown, fallback: number): number {

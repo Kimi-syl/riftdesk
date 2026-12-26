@@ -160,7 +160,7 @@ internal static class HeadlessRunner
                   server.LanUrls.Count > 0 ? " (bound interface only)" : " (loopback only)"));
         log.Line($"web root: {server.WebRootPath} ({(server.WebRootAvailable ? "index.html found" : "MISSING - serving a setup page instead of the web client")})");
         log.Line($"data dir: {options.DataDirectory}");
-        log.Line($"stream: {options.Fps} fps, JPEG quality {options.JpegQuality}, display {options.DisplayIndex} ({server.Screen.DisplaySize.Width}x{server.Screen.DisplaySize.Height})");
+        log.Line($"stream: {options.Fps} fps, JPEG quality {options.JpegQuality}, capture {server.CaptureBackendName}, H.264 {(server.H264Available ? "available" : "unavailable (JPEG fallback)")}, display {options.DisplayIndex} ({server.Screen.DisplaySize.Width}x{server.Screen.DisplaySize.Height})");
         log.Line($"remote input: {(options.InputEnabled ? "enabled" : "disabled at start")}");
         log.Line($"system audio: {(options.AudioEnabled ? "enabled (WASAPI loopback, starts when a client listens)" : "disabled")}");
         log.Line($"clipboard exchange: {(options.ClipboardEnabled ? "enabled (on-demand text only)" : "disabled")}");
