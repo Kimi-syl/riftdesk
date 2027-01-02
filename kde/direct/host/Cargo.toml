@@ -1,0 +1,22 @@
+[package]
+name = "riftdesk-host"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = {workspace = true, features = ["rt-multi-thread", "process"]}
+tokio-util = {version = "0.7", features = ["rt"]}
+rift = {workspace = true, features = ["host"]}
+ashpd = {version = "0.14.3", features = ["remote_desktop", "screencast"]}
+pw = {package = "kodecs-pipewire", version = "0.3.4"}
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+qrcode = {version = "0.15", default-features = false}
+if-addrs = "0.15"
+futures-util = "0.3"
+tempfile = "3"
+zeroize.workspace = true

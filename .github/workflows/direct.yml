@@ -1,0 +1,99 @@
+name: Build RiftDesk Direct
+
+on:
+  pull_request:
+    paths: ['kde/direct/**', '.github/workflows/direct.yml']
+  push:
+    branches: [main, kde-ipad-resume]
+    paths: ['kde/direct/**', '.github/workflows/direct.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: direct-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: kde/direct
+
+jobs:
+  host:
+    name: Rust host and encrypted desktop tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+      - name: Install isolated capture test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pipewire-bin wireplumber libspa-0.2-modules dbus-daemon python3-venv
+          python3 -m venv "$RUNNER_TEMP/test-env"
+          "$RUNNER_TEMP/test-env/bin/python3" -m pip install dbus-next==0.2.3
+          echo "$RUNNER_TEMP/test-env/bin" >> "$GITHUB_PATH"
+      - name: Check workspace and run portable iPad tests
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace --all-targets
+      - name: Exercise the portal and PipeWire with synthetic RGB pixels
+        run: scripts/test-capture.sh
+      - name: Build and test the Fedora package
+        run: |
+          scripts/package-host.sh
+          cd dist
+          sha256sum -c RiftDesk-Direct-Fedora-x86_64.tar.gz.sha256
+          tar -xzf RiftDesk-Direct-Fedora-x86_64.tar.gz
+          export HOME="$RUNNER_TEMP/host-user"
+          export XDG_DATA_HOME="$HOME/.local/share"
+          ./RiftDesk-Direct-Fedora-x86_64/install-host.sh
+          test -x "$HOME/.local/bin/riftdesk-host"
+          test -s "$XDG_DATA_HOME/applications/io.riftdesk.Host.desktop"
+          test ! -e "$HOME/.config/autostart/io.riftdesk.Host.desktop"
+          cat RiftDesk-Direct-Fedora-x86_64.tar.gz.sha256 >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: RiftDesk-Direct-Fedora-x86_64
+          path: kde/direct/dist/RiftDesk-Direct-Fedora-x86_64.tar.gz*
+          if-no-files-found: error
+
+  ipad:
+    name: Rust iPad app and foreground recovery
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: '16.0'
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check the iPad binary
+        run: |
+          xcodebuild -version
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add clippy
+          rustup target add aarch64-apple-ios
+          cargo clippy --locked -p riftdesk-ipad --features app --target aarch64-apple-ios -- -D warnings
+      - name: Build unsigned iPad archive
+        run: |
+          scripts/build-ipad.sh
+          shasum -a 256 dist/RiftDesk-Direct-iPad-unsigned.ipa >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: RiftDesk-Direct-iPad-unsigned
+          path: kde/direct/dist/RiftDesk-Direct-iPad-unsigned.ipa
+          if-no-files-found: error
+      - name: Launch on an iPad simulator and switch to Safari and back
+        run: scripts/test-ipad.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: RiftDesk-Direct-simulator
+          path: kde/direct/dist/ipad-*.png
+          if-no-files-found: warn

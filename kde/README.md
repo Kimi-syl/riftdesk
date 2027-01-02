@@ -1,5 +1,7 @@
 # RiftDesk for Fedora KDE Wayland
 
+For the new Rust host and native iPad client, see [RiftDesk Direct](direct/README.md). It supports full-chroma video, a dedicated HiDPI virtual screen and automatic recovery after app switching. The instructions below cover the older KRDP panel and gateway.
+
 Standalone Rust companion to RiftDesk. Requires Plasma Wayland with krdpserver supporting --plasma and --virtual-monitor, systemd user services, kreadconfig6 and systemsettings. Run cargo run in this folder. Licensed under AGPL-3.0-or-later.
 
 1. Configure a remote desktop account in KDE and allow its screen sharing prompts. Use a trusted LAN. Do not forward the port to the internet.

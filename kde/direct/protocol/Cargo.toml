@@ -1,0 +1,31 @@
+[package]
+name = "riftdesk-protocol"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+serde.workspace = true
+zeroize.workspace = true
+tokio.workspace = true
+snow = { version = "0.10.3", default-features = false, features = ["std", "use-getrandom", "use-curve25519", "use-chacha20poly1305", "use-blake2"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+lz4_flex = {version = "1", default-features = false, features = ["std"]}
+zune-jpeg = "0.5"
+zune-core = "0.5"
+jpeg-encoder = {version = "0.7", features = ["simd"], optional = true}
+tokio-util = {version = "0.7", features = ["codec", "rt"]}
+futures-util = "0.3"
+
+[features]
+host = ["dep:jpeg-encoder"]
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["test-util"]}
+
+[[example]]
+name = "simulator-host"
+required-features = ["host"]
