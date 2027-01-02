@@ -1,3 +1,5 @@
+mod display;
+use display::Display;
 use eframe::egui::*;
 use std::{
     fs,
@@ -27,21 +29,30 @@ fn run(bin: &str, args: &[&str]) -> Answer {
 fn ctl(action: &str) -> Answer {
     run("systemctl", &["--user", action, UNIT])
 }
-fn mode(w: u32, h: u32, s: u32) -> String {
-    format!("{w}x{h}@{}", s as f32 / 100.)
+fn profile_path() -> Result<std::path::PathBuf, String> {
+    let root = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
+        .ok_or("Cannot locate user configuration.")?;
+    Ok(root.join(format!("systemd/user/{UNIT}.d/90-rift-panel.conf")))
 }
-fn apply(m: Option<String>) -> Answer {
-    let root = std::env::var("XDG_CONFIG_HOME")
-        .unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap()));
-    let p =
-        std::path::PathBuf::from(root).join(format!("systemd/user/{UNIT}.d/90-rift-panel.conf"));
+fn apply(m: Option<Display>) -> Answer {
+    let p = profile_path()?;
     let start = m.is_some();
     if let Some(m) = m {
         if std::env::var("XDG_SESSION_TYPE").as_deref() != Ok("wayland") {
             return Err("Sign into Plasma Wayland first.".into());
         }
+        let help = run("/usr/bin/krdpserver", &["--help"])?;
+        if !help.contains("--virtual-monitor") || !help.contains("--plasma") {
+            return Err("Update Fedora KRDP for Plasma virtual monitor support.".into());
+        }
         fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
-        fs::write(p,format!("[Service]\nRestart=on-failure\nRestartSec=2s\nExecStart=\nExecStart=/usr/bin/krdpserver --plasma --virtual-monitor {m}\n")).map_err(|e|e.to_string())?;
+        let temp = p.with_extension(format!("tmp-{}", std::process::id()));
+        fs::write(&temp, m.config())
+            .and_then(|_| fs::rename(&temp, &p))
+            .map_err(|e| e.to_string())?;
     } else if p.exists() {
         fs::remove_file(p).map_err(|e| e.to_string())?
     }
@@ -75,9 +86,8 @@ fn addresses(lines: &str) -> Vec<(String, String)> {
     list
 }
 struct Panel {
-    w: u32,
-    h: u32,
-    s: u32,
+    display: Display,
+    minimize: bool,
     addresses: Vec<(String, String)>,
     selected: String,
     port: String,
@@ -137,26 +147,28 @@ impl eframe::App for Panel {
         CentralPanel::default().frame(Frame::new().fill(Color32::from_rgb(237,242,250)).inner_margin(26)).show(c,|u|{
 ScrollArea::vertical().show(u,|u|{
 u.spacing_mut().item_spacing=vec2(10.,12.);
-u.horizontal(|u|{u.label(RichText::new("Rift Panel").size(29.).strong().color(BLUE));u.label(" /   KDE Wayland");u.with_layout(Layout::right_to_left(Align::Center),|u|{u.label(RichText::new(format!("Server {}",self.status)).strong().color(if self.status=="active"{Color32::from_rgb(0,125,95)}else{Color32::DARK_GRAY}));});});
+u.horizontal(|u|{u.label(RichText::new("RiftDesk").size(29.).strong().color(BLUE));u.label(" /   KDE Wayland");u.with_layout(Layout::right_to_left(Align::Center),|u|{u.label(RichText::new(format!("Server {}",self.status)).strong().color(if self.status=="active"{Color32::from_rgb(0,125,95)}else{Color32::DARK_GRAY}));});});
 u.add_space(3.);
 u.horizontal_top(|u|{
 card().show(u,|u|u.vertical(|u|{
 u.set_width(314.);u.label(title("iPad display"));
 let (r,_)=u.allocate_exact_size(vec2(314.,222.),Sense::hover());
 let p=u.painter();p.rect_filled(r,12.,Color32::from_rgb(225,235,252));
-let k=(278./self.w as f32).min(190./self.h as f32);
-let b=Rect::from_center_size(r.center(),vec2(self.w as f32,self.h as f32)*k);
+let k=(278./self.display.width as f32).min(190./self.display.height as f32);
+let b=Rect::from_center_size(r.center(),vec2(self.display.width as f32,self.display.height as f32)*k);
 p.rect_filled(b.expand(6.),13.,Color32::from_rgb(21,35,60));
 p.rect_filled(b,8.,BLUE);
 p.circle_filled(b.center_top()+vec2(0.,-3.),1.5,Color32::GRAY);
 if b.width()>130. && b.height()>64.{
-p.text(b.center()-vec2(0.,11.),Align2::CENTER_CENTER,format!("{} × {}",self.w,self.h),FontId::proportional(21.),Color32::WHITE);
-p.text(b.center()+vec2(0.,14.),Align2::CENTER_CENTER,format!("{}%   /   HiDPI",self.s),FontId::proportional(14.),Color32::WHITE);}
-u.horizontal(|u|{for (label,w,h) in [("4:3",2048,1536),("11 inch",2388,1668),("13 inch",2752,2064),("QHD",2560,1440)]{if u.selectable_label((self.w,self.h)==(w,h),label).clicked(){self.w=w;self.h=h;}}});
-u.horizontal(|u|{u.add(DragValue::new(&mut self.w).range(640..=4096));u.label("×");u.add(DragValue::new(&mut self.h).range(640..=4096));if u.button("Rotate").clicked(){std::mem::swap(&mut self.w,&mut self.h);}});
-u.horizontal(|u|{u.label("Scale");for s in [100,125,150,200]{u.selectable_value(&mut self.s,s,format!("{s}%"));}});
-u.label(format!("Workspace   {} × {} points",self.w*100/self.s,self.h*100/self.s));
-u.small("Use your iPad’s full-screen pixel dimensions for a closer fit. Presets vary by generation.");
+p.text(b.center()-vec2(0.,11.),Align2::CENTER_CENTER,format!("{} × {}",self.display.width,self.display.height),FontId::proportional(21.),Color32::WHITE);
+p.text(b.center()+vec2(0.,14.),Align2::CENTER_CENTER,format!("{}%   /   HiDPI",self.display.scale),FontId::proportional(14.),Color32::WHITE);}
+u.horizontal_wrapped(|u|{for (label,w,h) in [("2K 4:3",2048,1536),("11 inch",2388,1668),("13 inch",2752,2064),("QHD",2560,1440)]{if u.selectable_label((self.display.width,self.display.height)==(w,h),label).clicked(){self.display.width=w;self.display.height=h;}}});
+u.horizontal(|u|{u.add(DragValue::new(&mut self.display.width).range(640..=4096));u.label("×");u.add(DragValue::new(&mut self.display.height).range(640..=4096));if u.button("Rotate").clicked(){std::mem::swap(&mut self.display.width,&mut self.display.height);}});
+u.horizontal_wrapped(|u|{u.label("Scale");for s in [100,125,150,175,200]{u.selectable_value(&mut self.display.scale,s,format!("{s}%"));}});
+let (w,h)=self.display.logical();
+u.label(format!("Workspace   {w} × {h} logical pixels"));
+let (pw,ph)=self.display.pixels();
+u.small(format!("KWin output ≈ {pw} × {ph} pixels. Choose 200% for Retina."));
 }));
 card().show(u,|u|u.vertical(|u|{
 u.set_width(u.available_width().max(335.));
@@ -164,9 +176,12 @@ u.label(title("Remote access"));
 u.label("1   Add an account in KDE Remote Desktop. Use a trusted network.");
 if u.button("Open KDE settings").clicked(){self.open("systemsettings",&["kcm_krdpserver"])}
 u.label("2   Apply the virtual screen. This restarts KDE sharing and disconnects existing clients.");
-if u.add_sized([u.available_width(),40.],Button::new(RichText::new("Apply & start sharing").color(Color32::WHITE).strong()).fill(BLUE)).clicked(){self.result(apply(Some(mode(self.w,self.h,self.s))))}
+if u.add_sized([u.available_width(),40.],Button::new(RichText::new("Apply & start sharing").color(Color32::WHITE).strong()).fill(BLUE)).clicked(){let result=apply(Some(self.display));
+if result.is_ok() && self.minimize { c.send_viewport_cmd(ViewportCommand::Minimized(true)); }
+self.result(result)}
 u.horizontal(|u|{if u.button("Stop sharing").clicked(){self.result(ctl("stop").map(|_|"Server stopped.".into()))}
 if u.button("Restore & stop").clicked(){self.result(apply(None))}});
+u.checkbox(&mut self.minimize,"Minimize panel after starting");
 if u.checkbox(&mut self.auto,"Start server after Plasma sign-in").changed(){self.result(ctl(if self.auto{"enable"}else{"disable"}).map(|_|"Startup preference updated.".into()))}
 u.separator();
 u.label("3   In Windows App on iPad, add this PC. Save your account there for repeat access.");
@@ -184,8 +199,8 @@ if u.button("Copy").clicked(){u.ctx().copy_text(addr);self.notice="Address copie
 if u.button("Resend clipboard text").on_hover_text("Replaces formatting with plain text to trigger KDE sharing. Enable Clipboard in the iPad client.").clicked(){
 self.resend=Some(Instant::now());c.send_viewport_cmd(ViewportCommand::RequestPaste);
 }
-u.small("Enable Clipboard on iPad. KDE keeps session notices. No 4:4:4.");
-if u.button("Open installed RustDesk").clicked(){self.open("rustdesk",&[])}
+u.small("KRDP • Remote input and clipboard • AVC 4:2:0 only");
+u.small("You can close this panel. KDE continues sharing and shows its session indicator.");
 }));
 });
 u.label(&self.notice);
@@ -253,7 +268,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Rift Panel",
+        "RiftDesk",
         opts,
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(Visuals::light());
@@ -278,9 +293,16 @@ fn main() -> eframe::Result {
             )
             .unwrap_or("3389".into());
             Ok(Box::new(Panel {
-                w: 2048,
-                h: 1536,
-                s: 200,
+                display: profile_path()
+                    .ok()
+                    .and_then(|p| fs::read_to_string(p).ok())
+                    .and_then(|text| Display::saved(&text))
+                    .unwrap_or(Display {
+                        width: 2048,
+                        height: 1536,
+                        scale: 200,
+                    }),
+                minimize: false,
                 addresses: vec![],
                 selected: String::new(),
                 port,
@@ -295,12 +317,6 @@ fn main() -> eframe::Result {
         }),
     )
 }
-#[test]
-fn displays() {
-    assert_eq!(mode(2048, 1536, 200), "2048x1536@2");
-    assert_eq!(mode(1668, 2388, 125), "1668x2388@1.25")
-}
-
 #[test]
 fn routes() {
     let a=addresses("2: wlan0 inet 192.168.1.3/24\n3: tailscale0 inet 100.64.1.2/32\n4: other inet 100.99.1.2/32");
