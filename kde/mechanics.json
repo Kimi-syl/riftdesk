@@ -51,13 +51,13 @@
     },
     {
       "name": "percent options",
-      "value": "100,125,150,200",
+      "value": "100,125,150,175,200",
       "group": "Display",
       "estimated": true
     },
     {
       "name": "logical size",
-      "value": "floor(pixels * 100 / percent)",
+      "value": "round(pixels * 100 / percent)",
       "group": "Display",
       "estimated": true
     },

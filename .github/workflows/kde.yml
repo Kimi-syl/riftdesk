@@ -1,0 +1,23 @@
+name: Build RiftDesk KDE
+on:
+  pull_request:
+    paths: ['kde/**', '.github/workflows/kde.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  panel:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: kde
+    steps:
+      - uses: actions/checkout@v6
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: RiftDesk-KDE-x86_64
+          path: kde/target/release/rift-panel
+          if-no-files-found: error
