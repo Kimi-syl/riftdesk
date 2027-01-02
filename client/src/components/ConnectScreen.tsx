@@ -36,6 +36,7 @@ export interface SessionTarget {
 }
 
 export interface ConnectScreenProps {
+  onKde?: () => void;
   onConnected: (target: SessionTarget) => void;
   /** Host base to prefill when returning from a session. */
   initialBase?: string;
@@ -53,7 +54,7 @@ function errorMessage(err: unknown): string {
   return 'Something went wrong. Please try again.';
 }
 
-export function ConnectScreen({ onConnected, initialBase, notice }: ConnectScreenProps) {
+export function ConnectScreen({ onKde, onConnected, initialBase, notice }: ConnectScreenProps) {
   const storage = useMemo(() => appStorage(), []);
   const [step, setStep] = useState<Step>('detecting');
   const [base, setBase] = useState<string>('');
@@ -339,6 +340,7 @@ export function ConnectScreen({ onConnected, initialBase, notice }: ConnectScree
           <Logo size={38} />
           <Wordmark />
         </div>
+        {onKde && <button className="chip chip-ghost" onClick={onKde}>Fedora KDE</button>}
         <span className="chip chip-ghost runtime-chip">
           {isNativePlatform() ? <Smartphone size={14} /> : <Monitor size={14} />}
           {runtimeLabel()}

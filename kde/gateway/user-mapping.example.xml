@@ -1,0 +1,15 @@
+<user-mapping>
+  <authorize username="ipad" password="REPLACE_WITH_UNIQUE_GATEWAY_PASSWORD">
+    <connection name="KDE">
+      <protocol>rdp</protocol>
+      <param name="hostname">host.docker.internal</param>
+      <param name="port">3389</param>
+      <param name="security">nla</param>
+      <param name="cert-fingerprints">sha256:REPLACE_WITH_CERTIFICATE_DIGEST</param>
+      <param name="username">REPLACE_WITH_KRDP_USERNAME</param>
+      <param name="password">REPLACE_WITH_KRDP_PASSWORD</param>
+      <param name="disable-gfx">false</param>
+      <param name="force-lossless">true</param>
+    </connection>
+  </authorize>
+</user-mapping>
