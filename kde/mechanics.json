@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "values": [
+    {
+      "name": "width",
+      "value": 2048,
+      "group": "Display",
+      "estimated": true
+    },
+    {
+      "name": "height",
+      "value": 1536,
+      "group": "Display",
+      "estimated": true
+    },
+    {
+      "name": "11 inch",
+      "value": "2388x1668",
+      "group": "Display",
+      "estimated": true
+    },
+    {
+      "name": "13 inch",
+      "value": "2752x2064",
+      "group": "Display",
+      "estimated": true
+    },
+    {
+      "name": "QHD",
+      "value": "2560x1440",
+      "group": "Display",
+      "estimated": true
+    },
+    {
+      "name": "minimum",
+      "value": 640,
+      "group": "Display",
+      "estimated": true
+    },
+    {
+      "name": "maximum",
+      "value": 4096,
+      "group": "Display",
+      "estimated": true
+    },
+    {
+      "name": "scale",
+      "value": 200,
+      "group": "Display",
+      "estimated": true
+    },
+    {
+      "name": "percent options",
+      "value": "100,125,150,200",
+      "group": "Display",
+      "estimated": true
+    },
+    {
+      "name": "logical size",
+      "value": "floor(pixels * 100 / percent)",
+      "group": "Display",
+      "estimated": true
+    },
+    {
+      "name": "rotate",
+      "value": "swap axes",
+      "group": "Display",
+      "estimated": true
+    },
+    {
+      "name": "port",
+      "value": 3389,
+      "group": "KDE",
+      "source": "krdpserversettings.kcfg"
+    },
+    {
+      "name": "factor",
+      "value": "percent / 100",
+      "group": "KDE",
+      "source": "KRDP server/main.cpp"
+    },
+    {
+      "name": "AVC444",
+      "value": false,
+      "group": "KDE",
+      "source": "KRDP src/RdpConnection.cpp"
+    }
+  ]
+}

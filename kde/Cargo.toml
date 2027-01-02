@@ -1,0 +1,10 @@
+[package]
+name="rift-panel"
+version="0.1.0"
+edition="2021"
+license="AGPL-3.0-or-later"
+[dependencies]
+eframe={version="0.31",default-features=false,features=["glow","default_fonts","wayland","x11"]}
+image={version="0.25",default-features=false,features=["png"]}
+[profile.dev]
+debug=0
