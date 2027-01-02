@@ -199,7 +199,8 @@ if u.button("Copy").clicked(){u.ctx().copy_text(addr);self.notice="Address copie
 if u.button("Resend clipboard text").on_hover_text("Replaces formatting with plain text to trigger KDE sharing. Enable Clipboard in the iPad client.").clicked(){
 self.resend=Some(Instant::now());c.send_viewport_cmd(ViewportCommand::RequestPaste);
 }
-u.small("KRDP • Remote input and clipboard • AVC 4:2:0 only");
+u.checkbox(&mut self.display.progressive,"Prefer Progressive graphics for text");
+u.small("Requires recent KRDP with Progressive support. Disable if the screen stays blank. AVC444 unavailable.");
 u.small("You can close this panel. KDE continues sharing and shows its session indicator.");
 }));
 });
@@ -298,6 +299,7 @@ fn main() -> eframe::Result {
                     .and_then(|p| fs::read_to_string(p).ok())
                     .and_then(|text| Display::saved(&text))
                     .unwrap_or(Display {
+                        progressive: false,
                         width: 2048,
                         height: 1536,
                         scale: 200,

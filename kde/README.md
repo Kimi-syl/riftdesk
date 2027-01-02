@@ -40,3 +40,62 @@ On iPad, connect using Windows App, check pointer alignment at all four corners,
 type in a text editor, then disconnect and reconnect with the panel closed.
 Use KDE Display Configuration to verify the virtual output while connected.
 KRDP controls video encoding. This path cannot request AVC444.
+
+## RiftDesk iPad mode and foreground recovery
+
+The **Fedora KDE** button in the signed iOS app uses an Apache Guacamole
+1.6 gateway. Windows App and the official RustDesk client do not get this
+recovery behavior. The Rust panel still creates the KWin output through KRDP.
+Apply a display profile first. For recent KRDP builds, **Prefer Progressive**
+requests the Progressive codec via KRDP_DISABLE_H264. Leave it off if unsupported.
+The gateway requests lossless image transfer. This cannot recover color already
+lost at capture or prove AVC444 support.
+
+### Private gateway on the Fedora host
+
+Use a current Docker Engine with Compose and Tailscale on both devices.
+If you already run Guacamole with a password-based RDP connection, skip the
+container setup. The iPad expects HTTPS and WebSocket access under /guacamole/.
+Do not publish guacd, RDP or the gateway on the public internet.
+
+1. From the kde/gateway folder, create the local configuration.
+
+   ```sh
+   mkdir -m 700 private
+   cp user-mapping.example.xml private/user-mapping.xml
+   ```
+
+2. Edit the copy. Set a unique gateway password and the separate KDE Remote
+   Desktop username and password. XML-escape special characters. Match the KRDP
+   port and replace the digest with the SHA-256 fingerprint of the certificate
+   selected in KDE Remote Desktop. Obtain the hex digits locally with
+   `openssl x509 -in /path/to/krdp.crt -noout -fingerprint -sha256 | cut -d= -f2 | tr -d :`.
+   Keep the sha256 prefix. The private file holds plaintext secrets. Keep the
+   parent folder private and allow only the gateway container user to read
+   the file. Never commit it. Use a dedicated Guacamole account with access to
+   only this desktop.
+3. Run `docker compose up -d`. The gateway listens on loopback port 18080.
+   Allow the guacd container to reach KRDP on the Docker host gateway.
+   Set up a private HTTPS route with `tailscale serve --bg http://127.0.0.1:18080`
+   on a host with no conflicting Serve route. Restrict access to your devices
+   in Tailscale. Keep access logs free of query strings as they include tokens.
+4. Check the HTTPS /guacamole/ page on your iPad. Sign in as ipad, verify that
+   KDE opens, then disconnect. For trouble, inspect `docker compose logs`
+   locally and check certificate, graphics support and KDE wallet availability.
+5. Install the signed iOS build. In **Fedora KDE**, enter the Serve hostname
+   without scheme or path, username **ipad**, connection ID **KDE** and the
+   gateway password. For database-backed gateways use the connection's numeric
+   ID. Saving the password in Keychain is optional. Leave the password blank
+   to reuse it. Forget login removes the saved password for this host and user.
+
+### Check app switching
+
+Switch away for 10 seconds and five minutes. On return a live tunnel should
+respond to a ping without opening a new desktop. An unresponsive tunnel gets
+1.8 seconds to answer before replacement. A closed tunnel retries immediately.
+Further failures wait 1, 2, 4, 8 and then 10 seconds. Disconnect cancels attempts.
+Verify this by switching apps again. A rejected login returns to the form.
+Test typing and pointer alignment after rotating the tablet. If iPadOS kills
+the app, reopen Fedora KDE and tap Connect. The previous profile is prefilled.
+A fresh RDP connection can recreate the virtual monitor and move windows.
+The app cannot keep iPadOS from suspending networking.

@@ -4,6 +4,7 @@ pub struct Display {
     pub width: u32,
     pub height: u32,
     pub scale: u32,
+    pub progressive: bool,
 }
 
 impl Display {
@@ -24,7 +25,12 @@ impl Display {
     }
 
     pub fn config(self) -> String {
-        format!("# RiftDesk {} {} {}\n[Service]\nRestart=on-failure\nRestartSec=2s\nExecStart=\nExecStart=/usr/bin/krdpserver --plasma --virtual-monitor {}\n",self.width,self.height,self.scale,self.mode())
+        let codec = if self.progressive {
+            "Environment=KRDP_DISABLE_H264=1\n"
+        } else {
+            ""
+        };
+        format!("# RiftDesk {} {} {}\n[Service]\n{codec}Restart=on-failure\nRestartSec=2s\nExecStart=\nExecStart=/usr/bin/krdpserver --plasma --virtual-monitor {}\n",self.width,self.height,self.scale,self.mode())
     }
 
     pub fn saved(text: &str) -> Option<Self> {
@@ -34,6 +40,9 @@ impl Display {
             .strip_prefix("# RiftDesk ")?
             .split_whitespace();
         let d = Self {
+            progressive: text
+                .lines()
+                .any(|line| line == "Environment=KRDP_DISABLE_H264=1"),
             width: fields.next()?.parse().ok()?,
             height: fields.next()?.parse().ok()?,
             scale: fields.next()?.parse().ok()?,
@@ -59,6 +68,7 @@ mod tests {
             (2048, 1536, 100, "2048x1536@1"),
         ] {
             let d = Display {
+                progressive: false,
                 width,
                 height,
                 scale,
@@ -66,12 +76,19 @@ mod tests {
             assert_eq!(d.mode(), expected);
             assert_eq!(d.pixels(), (width, height));
             assert_eq!(Display::saved(&d.config()), Some(d));
+            let rgb = Display {
+                progressive: true,
+                ..d
+            };
+            assert!(rgb.config().contains("Environment=KRDP_DISABLE_H264=1"));
+            assert_eq!(Display::saved(&rgb.config()), Some(rgb));
         }
     }
 
     #[test]
     fn fractional_rounding_and_invalid_profiles() {
         let d = Display {
+            progressive: false,
             width: 2048,
             height: 1536,
             scale: 150,

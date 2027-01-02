@@ -1,0 +1,17 @@
+services:
+  guacd:
+    image: guacamole/guacd:1.6.0
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+  gateway:
+    image: guacamole/guacamole:1.6.0
+    restart: unless-stopped
+    depends_on: [guacd]
+    environment:
+      GUACD_HOSTNAME: guacd
+      GUACAMOLE_HOME: /config
+    volumes:
+      - ./private:/config:ro,Z
+    ports:
+      - "127.0.0.1:18080:8080"
