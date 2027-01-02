@@ -11,6 +11,7 @@ impl Controller {
     pub(super) fn simulator_start(&self) {
         static INIT: Once = Once::new();
         INIT.call_once(|| {
+            eprintln!("Activating simulator test");
             let Ok(link) = std::env::var("RIFT_SIMULATOR_TEST") else {
                 return;
             };
@@ -19,6 +20,12 @@ impl Controller {
             std::fs::create_dir_all(directory()).unwrap();
             self.prefill(&link);
             self.start();
+            if self.ivars().client.borrow().is_none() {
+                eprintln!(
+                    "Client failed to start. {:?}",
+                    self.widgets().message.text()
+                );
+            }
         });
     }
 
@@ -26,6 +33,7 @@ impl Controller {
         if std::env::var_os("RIFT_SIMULATOR_TEST").is_none() {
             return;
         }
+        eprintln!("Simulator client {status:?}");
         match status {
             Status::Compare(code) => {
                 std::fs::write(directory().join("compare"), format!("{code:06}")).unwrap();

@@ -19,8 +19,11 @@ fn main() {
     use objc2::{ClassType, MainThreadMarker};
     use objc2_foundation::NSString;
     use objc2_ui_kit::UIApplication;
+    #[cfg(all(target_abi = "sim", feature = "simulator-test"))]
+    eprintln!("Starting RiftDesk simulator");
     let mtm = MainThreadMarker::new().expect("UIApplication must launch on the main thread");
     let _ = scene::Scene::class();
+    let _ = app::Controller::class();
     let delegate = NSString::from_class(scene::App::class());
     UIApplication::main(None, Some(&delegate), mtm);
 }
@@ -32,12 +35,12 @@ mod scene {
         DefinedClass, MainThreadOnly, define_class, msg_send,
         rc::{Allocated, Retained},
     };
-    use objc2_foundation::{NSObject, NSObjectProtocol, NSSet};
+    use objc2_foundation::{NSObjectProtocol, NSSet};
     use objc2_ui_kit::*;
     use std::cell::OnceCell;
 
     define_class!(
-        #[unsafe(super(NSObject))]
+        #[unsafe(super(UIResponder))]
         #[thread_kind = MainThreadOnly]
         #[name = "RiftDelegate"]
         pub struct App;
@@ -52,7 +55,7 @@ mod scene {
     }
 
     define_class!(
-        #[unsafe(super(NSObject))]
+        #[unsafe(super(UIResponder))]
         #[thread_kind = MainThreadOnly]
         #[name = "RiftScene"]
         #[ivars = SceneState]
@@ -62,23 +65,30 @@ mod scene {
             #[unsafe(method_id(init))]
             fn init(this: Allocated<Self>) -> Retained<Self> {
                 let this = this.set_ivars(SceneState::default());
-                // SAFETY: NSObject's designated initializer takes no parameters.
+                // SAFETY: UIResponder's designated initializer takes no parameters.
                 unsafe { msg_send![super(this), init] }
             }
         }
 
         unsafe impl NSObjectProtocol for Scene {}
-        unsafe impl UIWindowSceneDelegate for Scene {}
+        unsafe impl UIWindowSceneDelegate for Scene {
+            #[unsafe(method_id(window))]
+            fn window(&self) -> Option<Retained<UIWindow>> {
+                self.ivars().window.get().cloned()
+            }
+        }
         unsafe impl UISceneDelegate for Scene {
             #[unsafe(method(scene:willConnectToSession:options:))]
             fn connect(&self, scene: &UIScene, _session: &UISceneSession, options: &UISceneConnectionOptions) {
+                #[cfg(all(target_abi = "sim", feature = "simulator-test"))]
+                eprintln!("Creating the RiftDesk window");
                 let Some(ws) = scene.downcast_ref::<UIWindowScene>() else { return };
                 let window = UIWindow::initWithWindowScene(UIWindow::alloc(self.mtm()), ws);
                 let root = Controller::new(self.mtm());
                 window.setRootViewController(Some(&root));
-                window.makeKeyAndVisible();
                 let _ = self.ivars().root.set(root);
-                let _ = self.ivars().window.set(window);
+                let _ = self.ivars().window.set(window.clone());
+                window.makeKeyAndVisible();
                 self.open(&options.URLContexts());
             }
 
