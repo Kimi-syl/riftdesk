@@ -9,3 +9,7 @@ Standalone Rust companion to RiftDesk. Requires Plasma Wayland with krdpserver s
 Startup needs a signed-in desktop and access to the KDE wallet. No OS auto-login, relay, 4:4:4, or custom iPad app. KDE keeps its own sharing indicators. The optional RustDesk launcher uses the existing installation separately. No live iPad or unattended test has been performed.
 
 Run cargo test for mode formatting. Use cargo run -- --screenshot panel.png for a rendering check.
+
+The panel uses iproute2 to refresh addresses every three seconds. Auto prefers tailscale0 over private LAN IPs. Choose a different interface if necessary. This changes the address offered for copying, not an existing client session. No ID server is used. Applying the profile requests a two-second restart delay on KDE service failure, subject to systemd rate limits. This cannot reconnect an iPad client automatically.
+
+Enable clipboard redirection in the iPad client. Resend clipboard text replaces the current clipboard with a plain text copy to trigger a fresh change event. Formatting can be lost. Delivery depends on KDE and the client.
