@@ -1,0 +1,39 @@
+[package]
+name = "riftdesk-ipad"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[target.'cfg(target_os="ios")'.dependencies]
+rift.workspace = true
+anyhow.workspace = true
+zeroize.workspace = true
+tokio = {workspace = true, features = ["rt-multi-thread"]}
+objc2 = "0.6"
+objc2-foundation = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-ui-kit = {version = "0.3.2", default-features = false, features = [
+  "std", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "bitflags",
+  "UIApplication","UISceneOptions","UIOpenURLContext","UIKeyConstants","NSParagraphStyle", "NSText","UIHoverGestureRecognizer", "UIWindow", "UIScreen", "UIScene", "UISceneSession", "UIWindowScene", "UIKeyboardLayoutGuide", "UITrackingLayoutGuide", "UILayoutGuide",
+  "UIResponder", "UIView", "UIViewController", "UIEvent", "UITouch", "UIControl", "UIButton",
+  "UILabel", "UIColor", "UIFont", "UIImage", "UIImageView", "UITextField", "UITextInput",
+  "UITextInputTraits", "UIKey", "UIPress", "UIPressesEvent",
+  "UIGestureRecognizer", "UIPanGestureRecognizer", "UITapGestureRecognizer",
+  "UILongPressGestureRecognizer", "UIPinchGestureRecognizer", "UIGeometry", "UIInterface",
+  "UIPasteboard", "UIStringDrawing", "UIActivityIndicatorView", "UITraitCollection",
+  "UIScrollView", "UIStackView", "UIAccessibility", "UIDevice", "UIBackgroundConfiguration"
+]}
+objc2-quartz-core = "0.3.2"
+security-framework = "3.7"
+
+
+[features]
+app = []
+simulator-test = ["app"]
+
+[[bin]]
+name = "RiftDesk"
+path = "src/main.rs"
+required-features = ["app"]

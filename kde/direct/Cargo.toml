@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["protocol", "host", "ipad"]
+default-members = ["protocol", "host"]
+
+[workspace.package]
+edition = "2024"
+license = "AGPL-3.0-or-later"
+version = "0.1.0"
+rust-version = "1.93"
+
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.48", features = ["net", "sync", "macros", "rt", "time", "io-util"] }
+rift = { package = "riftdesk-protocol", path = "protocol" }
+zeroize = {version = "1.8", features = ["derive"]}
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+
+# Make actual encrypted-frame tests usable in a debug build.
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
+[profile.dev.package.lz4_flex]
+opt-level = 3
+[profile.dev.package.jpeg-encoder]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=RiftDesk Host
+Comment=Share a KDE Wayland desktop with your paired iPad
+Exec=riftdesk-host
+Icon=io.riftdesk.Host
+Terminal=false
+Categories=Network;RemoteAccess;
+StartupNotify=true
