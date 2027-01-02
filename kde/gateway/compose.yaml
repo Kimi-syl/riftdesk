@@ -12,6 +12,6 @@ services:
       GUACD_HOSTNAME: guacd
       GUACAMOLE_HOME: /config
     volumes:
-      - ./private:/config:ro,Z
+      - ./private/user-mapping.xml:/config/user-mapping.xml:ro,Z
     ports:
       - "127.0.0.1:18080:8080"

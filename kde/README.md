@@ -71,8 +71,10 @@ Do not publish guacd, RDP or the gateway on the public internet.
    selected in KDE Remote Desktop. Obtain the hex digits locally with
    `openssl x509 -in /path/to/krdp.crt -noout -fingerprint -sha256 | cut -d= -f2 | tr -d :`.
    Keep the sha256 prefix. The private file holds plaintext secrets. Keep the
-   parent folder private and allow only the gateway container user to read
-   the file. Never commit it. Use a dedicated Guacamole account with access to
+   parent folder at mode 0700. Compose mounts just the file, so the container
+   user needs read access to that file. For rootful Docker with the stock
+   image, grant access with `setfacl -m u:1001:r private/user-mapping.xml`
+   if necessary. Recreate the container after replacing the file. Never commit it. Use a dedicated Guacamole account with access to
    only this desktop.
 3. Run `docker compose up -d`. The gateway listens on loopback port 18080.
    Allow the guacd container to reach KRDP on the Docker host gateway.
